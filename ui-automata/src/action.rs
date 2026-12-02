@@ -577,6 +577,15 @@ impl Action {
                 use std::process::{Command, Stdio};
                 let mut cmd = Command::new(command);
                 cmd.args(args);
+                // Without a console to inherit (pipe mode calls FreeConsole) every child
+                // gets a fresh visible console window; with Windows Terminal as the default
+                // host its window creation/teardown stalls the next UIA desktop walk ~60 s.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
                 if key.is_some() {
                     cmd.stdout(Stdio::piped());
                 }
