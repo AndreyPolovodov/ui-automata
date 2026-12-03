@@ -12,16 +12,80 @@ mod windows_impl {
     /// Bring `hwnd` to the foreground. Only restores (un-minimizes) the window if it
     /// is actually minimized — skipping SW_RESTORE on a snapped/normal window preserves
     /// its current size and position (SW_RESTORE would un-snap a Windows-Snap-tiled window).
+    ///
+    /// Windows refuses `SetForegroundWindow` to a process that neither owns the foreground
+    /// window nor received the last input (the foreground lock). An app launched by a
+    /// windowless Exec child starts behind the current foreground window, and a plain call
+    /// fails. Then two workarounds are tried in turn: sharing the input queue with the
+    /// foreground thread, and making this process the receiver of the last input with a
+    /// no-op key event.
     pub fn force_foreground(hwnd: HWND) -> Result<(), String> {
         unsafe {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
-            if !SetForegroundWindow(hwnd).as_bool() {
-                return Err("SetForegroundWindow failed".into());
+            if SetForegroundWindow(hwnd).as_bool() {
+                return Ok(());
+            }
+            if foreground_via_attached_input(hwnd) {
+                log::info!("force_foreground: foreground lock bypassed via AttachThreadInput");
+                return Ok(());
+            }
+            send_noop_key();
+            if SetForegroundWindow(hwnd).as_bool() {
+                log::info!("force_foreground: foreground lock bypassed via no-op key input");
+                return Ok(());
             }
         }
-        Ok(())
+        Err("SetForegroundWindow failed".into())
+    }
+
+    /// While attached to the foreground thread's input queue, this thread may move
+    /// the foreground itself.
+    unsafe fn foreground_via_attached_input(hwnd: HWND) -> bool {
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+
+        unsafe {
+            let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let own_thread = GetCurrentThreadId();
+            if fg_thread == 0 || fg_thread == own_thread {
+                return false;
+            }
+            if !AttachThreadInput(own_thread, fg_thread, true).as_bool() {
+                return false;
+            }
+            let ok = SetForegroundWindow(hwnd).as_bool();
+            let _ = AttachThreadInput(own_thread, fg_thread, false);
+            ok
+        }
+    }
+
+    /// Key-up of the unassigned virtual key 0xE8, which makes this process the receiver
+    /// of the last input event. The key goes to the window that is foreground at that
+    /// moment, i.e. into a foreign window; apps do not react to an unassigned key, but
+    /// it is still input into that window.
+    ///
+    /// Without an interactive session (e.g. a scheduled task that runs whether the user
+    /// is logged on or not) SendInput does nothing, so the following SetForegroundWindow
+    /// fails as before and the step reports the original error instead of hanging.
+    unsafe fn send_noop_key() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+        };
+
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0xE8),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
     }
 
     /// Verify that the topmost window at screen position `(x, y)` belongs to `expected_pid`.
