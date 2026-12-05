@@ -909,6 +909,7 @@ impl Condition {
             Condition::AnyOf { conditions } => {
                 for c in conditions {
                     if c.evaluate(dom, desktop, locals, params, output)? {
+                        log::debug!("AnyOf: matched {}", c.describe());
                         return Ok(true);
                     }
                 }
