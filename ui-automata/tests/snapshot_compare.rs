@@ -25,6 +25,8 @@ fn run_compare(actual: &PathBuf, golden: &PathBuf, fuzz_pct: f64) -> bool {
 name: test
 defaults:
   timeout: 100ms
+  # the test images are 4×4: the engine's default downscale of 8 leaves nothing to compare
+  snapshot_matches: {{ downscale: 1 }}
 anchors:
   app:
     type: Root

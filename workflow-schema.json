@@ -1107,7 +1107,7 @@
               ]
             },
             "type": {
-              "const": "ElementChecked"
+              "const": "ElementToggled"
             }
           },
           "additionalProperties": false,
@@ -1134,7 +1134,7 @@
               "type": "boolean"
             },
             "type": {
-              "const": "ItemSelected"
+              "const": "ElementItemSelected"
             }
           },
           "additionalProperties": false,
@@ -1160,7 +1160,7 @@
               "type": "string"
             },
             "type": {
-              "const": "Selected"
+              "const": "ElementSelected"
             }
           },
           "additionalProperties": false,
@@ -1331,15 +1331,20 @@
           ]
         },
         {
-          "description": "True when two PNG files match within the given tolerance. Comparison is luminance-based (Y = 0.299R + 0.587G + 0.114B) with a symmetric 3×3 morphological window to tolerate 1-pixel rendering shifts. Returns a diagnostic hint on timeout if dimensions differ by more than 2px or too many pixels differ. Both paths support {output.*} substitution.",
+          "description": "True when two PNG files are pixel-equivalent within the given tolerance. Each pixel is compared per RGB channel; a pixel matches if every channel differs by at most fuzz_pct/100*255. Returns false if either file is missing or dimensions differ. Both paths support {output.*} substitution.",
           "type": "object",
           "properties": {
             "actual": {
               "description": "Path to the captured image. Supports {output.*} substitution.",
               "type": "string"
             },
+            "downscale": {
+              "description": "Box-filter downscale factor applied to both images before comparison. Suppresses high-frequency rendering noise (text antialiasing) and exposes low-frequency pattern differences (e.g. solid vs dotted lines). Default: 8. Lower (e.g. 1) for small UI elements where 8×-shrunk image becomes too tiny.",
+              "type": "integer",
+              "minimum": 1
+            },
             "fuzz_pct": {
-              "description": "Allowed per-pixel luminance difference as a percentage of 255. Default: 2.",
+              "description": "Allowed per-pixel luma difference as a percentage of 255. Uses 3×3 neighborhood matching. Default: 2.",
               "type": "number",
               "maximum": 100,
               "minimum": 0
@@ -1349,7 +1354,7 @@
               "type": "string"
             },
             "max_diff_pct": {
-              "description": "Max fraction of pixels allowed to exceed fuzz_pct, as a percentage (0–100). Default: 5. Set to 0 to require all pixels to match.",
+              "description": "Maximum allowed fraction of pixels that may exceed fuzz_pct, as a percentage of total pixels (0–100). Default: 4.",
               "type": "number",
               "maximum": 100,
               "minimum": 0
@@ -1391,7 +1396,7 @@
       ]
     },
     "Defaults": {
-      "description": "Step defaults applied when a step does not specify its own timeout or retry policy.",
+      "description": "Defaults applied where a step or a condition does not specify its own value.",
       "type": "object",
       "properties": {
         "action_snapshot": {
@@ -1407,12 +1412,17 @@
           "description": "Retry policy applied when a step times out and no recovery handler fires.\nDefault: `fixed: { count: 1, delay: 1s }`.",
           "$ref": "#/$defs/RetryPolicy"
         },
+        "snapshot_matches": {
+          "description": "Comparison parameters applied to all `SnapshotMatches` conditions.",
+          "$ref": "#/$defs/DefaultsSnapshotMatches"
+        },
         "timeout": {
           "description": "Maximum time to wait for a step's `expect` condition to become true.\nAccepts duration strings such as `\"5s\"`, `\"300ms\"`, `\"2m\"`. Default: 10s.",
           "type": "string",
           "default": null
         }
-      }
+      },
+      "additionalProperties": false
     },
     "DefaultsRecovery": {
       "description": "Workflow-level recovery defaults.",
@@ -1428,6 +1438,38 @@
           "minimum": 0
         }
       }
+    },
+    "DefaultsSnapshotMatches": {
+      "description": "Comparison parameters for every `SnapshotMatches` in this file that does not set its own.\nSubflows are separate files and use their own `defaults`.",
+      "type": "object",
+      "properties": {
+        "downscale": {
+          "description": "See `SnapshotMatches.downscale`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
+        "fuzz_pct": {
+          "description": "See `SnapshotMatches.fuzz_pct`.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "max_diff_pct": {
+          "description": "See `SnapshotMatches.max_diff_pct`.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      },
+      "additionalProperties": false
     },
     "ExpandCollapseState": {
       "type": "string",

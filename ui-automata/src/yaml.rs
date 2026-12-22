@@ -147,8 +147,23 @@ pub struct DefaultsRecovery {
     pub limit: Option<u32>,
 }
 
-/// Step defaults applied when a step does not specify its own timeout or retry policy.
+/// Comparison parameters for every `SnapshotMatches` in this file that does not set its own.
+/// Subflows are separate files and use their own `defaults`.
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultsSnapshotMatches {
+    /// See `SnapshotMatches.fuzz_pct`.
+    pub fuzz_pct: Option<f64>,
+    /// See `SnapshotMatches.max_diff_pct`.
+    pub max_diff_pct: Option<f64>,
+    /// See `SnapshotMatches.downscale`.
+    #[schemars(range(min = 1))]
+    pub downscale: Option<u32>,
+}
+
+/// Defaults applied where a step or a condition does not specify its own value.
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Defaults {
     /// Maximum time to wait for a step's `expect` condition to become true.
     /// Accepts duration strings such as `"5s"`, `"300ms"`, `"2m"`. Default: 10s.
@@ -165,6 +180,9 @@ pub struct Defaults {
     /// Recovery defaults applied to all phases.
     #[serde(default)]
     pub recovery: DefaultsRecovery,
+    /// Comparison parameters applied to all `SnapshotMatches` conditions.
+    #[serde(default)]
+    pub snapshot_matches: DefaultsSnapshotMatches,
 }
 
 fn default_retry() -> RetryPolicy {
@@ -181,6 +199,7 @@ impl Default for Defaults {
             retry: default_retry(),
             action_snapshot: false,
             recovery: DefaultsRecovery::default(),
+            snapshot_matches: DefaultsSnapshotMatches::default(),
         }
     }
 }
@@ -631,6 +650,15 @@ impl WorkflowFile {
 
         substitute_params(&mut value, &merged, workflow_dir);
 
+        let snapshot_defaults = value
+            .get("defaults")
+            .and_then(|d| d.get("snapshot_matches"))
+            .and_then(|s| s.as_mapping())
+            .cloned();
+        if let Some(defaults) = snapshot_defaults {
+            apply_snapshot_defaults(&mut value, &defaults);
+        }
+
         let mut wf: WorkflowFile = {
             // serde_yaml doesn't expose a Deserializer from Value directly, so we
             // round-trip through JSON to get serde_path_to_error working.
@@ -730,6 +758,30 @@ fn substitute_params(
         serde_yaml::Value::Mapping(map) => {
             for (_, v) in map.iter_mut() {
                 substitute_params(v, params, workflow_dir);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Recursively add the missing `defaults.snapshot_matches` fields to every `SnapshotMatches`.
+fn apply_snapshot_defaults(value: &mut serde_yaml::Value, defaults: &serde_yaml::Mapping) {
+    match value {
+        serde_yaml::Value::Sequence(seq) => {
+            for item in seq {
+                apply_snapshot_defaults(item, defaults);
+            }
+        }
+        serde_yaml::Value::Mapping(map) => {
+            if map.get("type").and_then(|t| t.as_str()) == Some("SnapshotMatches") {
+                for (k, v) in defaults {
+                    if !map.contains_key(k) {
+                        map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            for (_, v) in map.iter_mut() {
+                apply_snapshot_defaults(v, defaults);
             }
         }
         _ => {}
@@ -938,6 +990,74 @@ phases:
                 assert_eq!(*delay, Duration::from_millis(500));
             }
             _ => panic!("expected Fixed retry"),
+        }
+    }
+
+    /// Two `SnapshotMatches` (one nested in `AllOf`) with the given `defaults` body and extra fields.
+    fn snapshot_workflow(defaults: &str, extra: &str) -> Result<WorkflowFile, String> {
+        let yaml = format!(
+            r#"
+name: test
+defaults: {{ {defaults} }}
+phases:
+  - name: p
+    steps:
+      - intent: plain
+        action: {{ type: NoOp }}
+        expect: {{ type: SnapshotMatches, actual: a, golden: g {extra} }}
+      - intent: nested
+        action: {{ type: NoOp }}
+        expect:
+          type: AllOf
+          conditions:
+            - {{ type: SnapshotMatches, actual: a, golden: g {extra} }}
+"#
+        );
+        WorkflowFile::load_from_str(&yaml, &HashMap::new())
+    }
+
+    /// `(fuzz_pct, max_diff_pct, downscale)` of both conditions of `snapshot_workflow`.
+    fn snapshot_params(wf: &WorkflowFile) -> Vec<(f64, f64, u32)> {
+        action_phase(&wf.phases[0])
+            .steps
+            .iter()
+            .map(|s| match &s.expect {
+                Condition::AllOf { conditions } => &conditions[0],
+                c => c,
+            })
+            .map(|c| match c {
+                Condition::SnapshotMatches { fuzz_pct, max_diff_pct, downscale, .. } => {
+                    (*fuzz_pct, *max_diff_pct, *downscale)
+                }
+                _ => panic!("expected SnapshotMatches"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn snapshot_defaults_apply_unless_overridden() {
+        let defaults = "snapshot_matches: { downscale: 1, max_diff_pct: 0.2 }";
+        let wf = snapshot_workflow(defaults, "").unwrap();
+        assert_eq!(snapshot_params(&wf), [(2.0, 0.2, 1); 2]);
+
+        let wf = snapshot_workflow(defaults, ", max_diff_pct: 3").unwrap();
+        assert_eq!(snapshot_params(&wf), [(2.0, 3.0, 1); 2]);
+
+        let wf = snapshot_workflow("timeout: 5s", "").unwrap();
+        assert_eq!(snapshot_params(&wf), [(2.0, 4.0, 8); 2]);
+    }
+
+    #[test]
+    fn bad_snapshot_params_are_rejected() {
+        for (defaults, extra) in [
+            ("snapshot: { downscale: 1 }", ""),
+            ("snapshot_matches: { max_diff: 1 }", ""),
+            ("snapshot_matches: { max_diff_pct: '0.2' }", ""),
+            ("snapshot_matches: { downscale: 0 }", ""),
+            ("timeout: 5s", ", max_diff_pct: '0.2'"),
+            ("timeout: 5s", ", downscale: 1.5"),
+        ] {
+            assert!(snapshot_workflow(defaults, extra).is_err(), "accepted: {defaults} {extra}");
         }
     }
 

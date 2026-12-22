@@ -525,13 +525,20 @@ impl TryFrom<serde_yaml::Value> for Condition {
             "SnapshotMatches" => {
                 let actual = req_str("actual")?;
                 let golden = req_str("golden")?;
-                let fuzz_pct = map.get("fuzz_pct").and_then(|v| v.as_f64()).unwrap_or_else(default_fuzz_pct);
-                let max_diff_pct = map.get("max_diff_pct").and_then(|v| v.as_f64()).unwrap_or_else(default_max_diff_pct);
-                let downscale = map.get("downscale").and_then(|v| v.as_u64())
-                    .map(|v| v as u32).unwrap_or_else(default_downscale);
-                if downscale == 0 {
-                    return Err("SnapshotMatches: downscale must be >= 1".into());
-                }
+                let pct = |key: &str, default: f64| match map.get(key) {
+                    None => Ok(default),
+                    Some(v) => v.as_f64().ok_or_else(|| format!("SnapshotMatches: {key} must be a number")),
+                };
+                let fuzz_pct = pct("fuzz_pct", default_fuzz_pct())?;
+                let max_diff_pct = pct("max_diff_pct", default_max_diff_pct())?;
+                let downscale = match map.get("downscale") {
+                    None => default_downscale(),
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|&n| n >= 1)
+                        .ok_or("SnapshotMatches: downscale must be an integer >= 1")?,
+                };
                 Ok(Condition::SnapshotMatches { actual, golden, fuzz_pct, max_diff_pct, downscale })
             }
             "Always" => Ok(Condition::Always),

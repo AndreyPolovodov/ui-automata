@@ -236,9 +236,49 @@ fn check_scope_ref(
     }
 }
 
+// ── Defaults ──────────────────────────────────────────────────────────────────
+
+fn check_known_keys(v: &MarkedYaml<'_>, known: &[&str], path: &str, diags: &mut Vec<LintDiag>) {
+    for (k, _) in v.data.as_mapping().into_iter().flatten() {
+        if let Some(key) = k.data.as_str().filter(|key| !known.contains(key)) {
+            diags.push(diag_at(
+                &k.span,
+                path,
+                format!("unknown field '{key}' — expected one of: {}", known.join(", ")),
+            ));
+        }
+    }
+}
+
+const SNAPSHOT_PARAMS: &[&str] = &["fuzz_pct", "max_diff_pct", "downscale"];
+
+/// A quoted number (`"0.2"`) or a `{param.x}` is a string: the comparison cannot use it.
+fn check_snapshot_params(v: &MarkedYaml<'_>, path: &str, diags: &mut Vec<LintDiag>) {
+    for field in SNAPSHOT_PARAMS {
+        if let Some(n) = get(v, field) {
+            if n.data.as_integer().is_none() && n.data.as_floating_point().is_none() {
+                diags.push(diag_at(&n.span, &format!("{path}.{field}"), format!("{field} must be a number")));
+            }
+        }
+    }
+}
+
+fn lint_defaults(v: &MarkedYaml<'_>, diags: &mut Vec<LintDiag>) {
+    let known = ["timeout", "retry", "action_snapshot", "recovery", "snapshot_matches"];
+    check_known_keys(v, &known, "defaults", diags);
+    if let Some(s) = get(v, "snapshot_matches") {
+        check_known_keys(s, SNAPSHOT_PARAMS, "defaults.snapshot_matches", diags);
+        check_snapshot_params(s, "defaults.snapshot_matches", diags);
+    }
+}
+
 // ── Workflow-level ────────────────────────────────────────────────────────────
 
 fn lint_workflow(v: &MarkedYaml<'_>, diags: &mut Vec<LintDiag>) {
+    if let Some(defaults) = get(v, "defaults") {
+        lint_defaults(defaults, diags);
+    }
+
     // Collect declared anchor names and their types.
     let (anchors, anchor_types): (HashSet<String>, HashMap<String, String>) = get(v, "anchors")
         .and_then(|a| a.data.as_mapping())
@@ -1149,6 +1189,7 @@ fn lint_condition(
         "SnapshotMatches" => {
             require_str(v, "actual", path, diags);
             require_str(v, "golden", path, diags);
+            check_snapshot_params(v, path, diags);
         }
         "Always" => {}
         "EvalCondition" => {
@@ -1285,6 +1326,24 @@ phases:
           type: Always
 "#;
         assert!(lint(raw).is_empty());
+    }
+
+    #[test]
+    fn bad_defaults_reported() {
+        let raw = r#"
+name: t
+defaults:
+  timeout: 5s
+  snapshot: { downscale: 1 }
+  snapshot_matches: { downscale: 1, max_diff_pct: "0.2", max_diff: 1 }
+phases: []
+"#;
+        let msgs = diag_messages(raw);
+        assert_contains(&msgs, "unknown field 'snapshot'");
+        assert_contains(&msgs, "unknown field 'max_diff'");
+        assert_contains(&msgs, "max_diff_pct must be a number");
+        assert_eq!(msgs.len(), 3);
+        assert_has_location(&lint(raw));
     }
 
     #[test]
