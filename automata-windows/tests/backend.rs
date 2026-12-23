@@ -276,6 +276,7 @@ shared_tests! {
     captures_screen_region,
     closed_window_goes_stale,
     list_windows_program,
+    list_windows_program_shows_owned_windows,
     element_tree_program,
     ui_workflow_program,
 }
@@ -723,6 +724,23 @@ fn list_windows_program(kit: Kit) {
         format!("  bounds  : x={x} y={y} w={w} h={h}\n"),
     ] {
         assert!(block.contains(&line), "no {line:?} in:\n{block}");
+    }
+}
+
+fn list_windows_program_shows_owned_windows(kit: Kit) {
+    let app = App::start(kit);
+    app.find("button", "btnChild").invoke().unwrap();
+    app.find("window", "child window");
+    app.find("button", "btnModal").invoke().unwrap();
+    app.find(kit.dialog_role(), "child dialog");
+
+    let (ok, out, err) = run(env!("CARGO_BIN_EXE_list-windows"), &[]);
+    assert!(ok, "{err}");
+    let main = out.find("\n  title   : contract fixture\n").expect("no main window");
+    for title in ["child window", "child dialog"] {
+        // Indented: listed under its owner.
+        let owned = out.find(&format!("\n      title   : {title}\n"));
+        assert!(owned.is_some_and(|at| at > main), "no {title} under the main window:\n{out}");
     }
 }
 
