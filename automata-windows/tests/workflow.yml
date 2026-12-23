@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=../../workflow-schema.json
+name: backend_test_workflow
+description: Run by tests/backend.rs against the apps in test-apps/.
+
+params:
+  - name: process
+  - name: text
+  - name: dir
+  - name: button
+    default: btn1
+
+outputs:
+  - name: typed
+    description: text read back from tb1
+
+defaults:
+  timeout: 5s
+  retry: none
+
+anchors:
+  app:
+    type: Root
+    process: "{param.process}"
+    selector: "*"
+
+phases:
+  - name: fill
+    mount: [app]
+    steps:
+      - intent: activate the window, mouse and keyboard need it
+        action: { type: ActivateWindow, scope: app }
+        expect: { type: WindowWithState, anchor: app, state: active }
+
+      - intent: set the text
+        action: { type: SetValue, scope: app, selector: ">> [id=tb1]", value: "{param.text}" }
+        expect: { type: ElementHasText, scope: app, selector: ">> [id=tb1]", pattern: { exact: "{param.text}" } }
+
+      - intent: read it back
+        action: { type: Extract, key: typed, scope: app, selector: ">> [role=edit][name=tb1]" }
+        expect: { type: EvalCondition, expr: "output.typed == param.text" }
+
+      - intent: check the box
+        action: { type: SetToggle, scope: app, selector: ">> [role='check box'][name=cbOff]", state: true }
+        expect: { type: ElementToggled, scope: app, selector: ">> [role='check box'][name=cbOff]", state: true }
+
+      - intent: pick an item, matching a part of its name
+        # Avalonia: selecting what is already selected fails.
+        precondition:
+          type: Not
+          condition: { type: ElementHasText, scope: app, selector: ">> [id=combo1]", pattern: { contains: blu } }
+        action: { type: Select, scope: app, selector: ">> [id=combo1]", value: "~blu" }
+        expect: { type: DialogAbsent, scope: app }
+
+  - name: skipped
+    precondition: { type: ElementFound, scope: app, selector: ">> [name=nothing]" }
+    steps:
+      - intent: must not run
+        action: { type: Click, scope: app, selector: ">> [id=btn1]" }
+        expect: { type: ElementFound, scope: app, selector: ">> [id=btn1]" }
+
+  - name: click
+    steps:
+      - intent: click the button
+        action: { type: Click, scope: app, selector: ">> [role=button][name={param.button}]" }
+        expect: { type: ElementEnabled, scope: app, selector: ">> [role=button][name={param.button}]" }
+
+      - intent: take a picture of the red swatch
+        action: { type: CaptureSnapshot, scope: app, selector: ">> [name=swatch]", path: "{param.dir}/swatch.png" }
+        expect: { type: SnapshotMatches, actual: "{param.dir}/swatch.png", golden: "{param.dir}/golden.png", fuzz_pct: 2 }

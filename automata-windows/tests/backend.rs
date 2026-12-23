@@ -275,6 +275,9 @@ shared_tests! {
     window_state_and_foreground,
     captures_screen_region,
     closed_window_goes_stale,
+    list_windows_program,
+    element_tree_program,
+    ui_workflow_program,
 }
 
 fn reads_initial_state(kit: Kit) {
@@ -695,4 +698,123 @@ fn opens_application() {
     assert!(window.is_some(), "no window for the launched pid");
     assert!(closed, "close() did not end the app");
     assert!(desktop.open_application(r"C:\no\such\app.exe").is_err());
+}
+
+// ── Command-line programs ─────────────────────────────────────────────────────
+
+/// Run to the end; returns whether it succeeded, stdout and stderr.
+fn run(exe: &str, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(exe).args(args).output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
+    (out.status.success(), text(out.stdout), text(out.stderr))
+}
+
+fn list_windows_program(kit: Kit) {
+    let app = App::start(kit);
+    let (ok, out, err) = run(env!("CARGO_BIN_EXE_list-windows"), &[]);
+    assert!(ok, "{err}");
+    let hwnd = format!("  hwnd    : {:#x}\n", app.window.hwnd().unwrap());
+    let block = out.split("--- Window #").find(|b| b.contains(&hwnd)).expect("window not listed");
+    let (x, y, w, h) = Element::bounds(&app.window).unwrap();
+    for line in [
+        format!("  process : {} (pid {})\n", kit.process_name(), app.child.id()),
+        "  title   : contract fixture\n".into(),
+        "  type    : window\n".into(),
+        format!("  bounds  : x={x} y={y} w={w} h={h}\n"),
+    ] {
+        assert!(block.contains(&line), "no {line:?} in:\n{block}");
+    }
+}
+
+fn element_tree_program(kit: Kit) {
+    const EXE: &str = env!("CARGO_BIN_EXE_element-tree");
+    let app = App::start(kit);
+
+    // The whole window as YAML.
+    let hwnd = format!("{:#x}", app.window.hwnd().unwrap());
+    let (ok, out, err) = run(EXE, &["--hwnd", &hwnd]);
+    assert!(ok, "{err}");
+    let tree: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+    assert_eq!((&tree["role"], &tree["name"]), (&"window".into(), &"contract fixture".into()));
+    let node = |id: &str| find_node(&tree, id).unwrap_or_else(|| panic!("no {id} in:\n{out}"));
+    assert_eq!(node("btn1")["role"], "button");
+    assert_eq!(node("tb1")["text"], "abc");
+    assert_eq!(node("cbOn")["toggle_state"], true);
+    assert_eq!(node("cbMixed")["toggle_state"], "indeterminate");
+    let (x, y, w, h) = Element::bounds(&app.find("button", "btn1")).unwrap();
+    let rect = ["x", "y", "width", "height"].map(|k| node("btn1")[k].as_i64().unwrap() as i32);
+    assert_eq!(rect, [x, y, w, h]);
+
+    // Only what matches a selector, as `[role=..][name=..]..` lines.
+    let select = |args: &[&str]| run(EXE, &[&["--process", kit.process_name()], args].concat());
+    let (ok, out, err) = select(&["--selector", ">> [role=button][name~=tn1]"]);
+    assert!(ok, "{err}");
+    let line = format!("[role=button][name=\"btn1\"][id=btn1][class=Button] rect=({x},{y},{w},{h})\n");
+    assert_eq!(out, line);
+
+    // Children are indented.
+    let (_, out, _) = select(&["--selector", ">> [id=tabs1]", "--depth", "1"]);
+    assert!(out.starts_with("[role=tab]"), "{out}");
+    assert!(out.contains("\n  [role=tab item][name=\"Tab A\"]"), "{out}");
+
+    let (ok, out, err) = select(&["--selector", ">> [name=nothing]"]);
+    assert!(!ok && out.is_empty() && err.contains("(no matches)"), "{out}{err}");
+    let (ok, _, err) = run(EXE, &["--process", "no.such.process"]);
+    assert!(!ok && err.contains("No windows found"), "{err}");
+}
+
+fn find_node<'a>(node: &'a serde_yaml::Value, id: &str) -> Option<&'a serde_yaml::Value> {
+    if node["id"] == id {
+        return Some(node);
+    }
+    node["children"].as_sequence()?.iter().find_map(|c| find_node(c, id))
+}
+
+/// Without a terminal it reports progress as JSON lines, as when run by the test stand.
+fn ui_workflow_program(kit: Kit) {
+    let app = App::start(kit);
+    let dir = std::env::temp_dir().join(format!("automata-workflow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let dir_arg = dir.to_str().unwrap();
+    let log = dir.join("run.log");
+    let workflow = |extra: &[&str]| {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/workflow.yml");
+        let common = [
+            script, "--create-goldens", "--log-path", log.to_str().unwrap(),
+            "--", "--process", kit.process_name(), "--text", "from yml", "--dir", dir_arg,
+        ];
+        let (ok, out, err) = run(env!("CARGO_BIN_EXE_ui-workflow"), &[&common, extra].concat());
+        let events: Vec<serde_json::Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}\n{err}")))
+            .collect();
+        let names: Vec<_> = events
+            .iter()
+            .map(|e| format!("{} {}", e["type"].as_str().unwrap(), e["phase"].as_str().unwrap_or("")))
+            .collect();
+        (ok, names, out)
+    };
+
+    let (ok, events, out) = workflow(&[]);
+    assert!(ok, "{out}");
+    assert_eq!(
+        events,
+        [
+            "PhaseStarted fill", "PhaseCompleted fill", "PhaseSkipped skipped",
+            "PhaseStarted click", "PhaseCompleted click", "Completed ",
+        ]
+    );
+    app.expect_log_sequence(&["text tb1=from yml", "toggle cbOff=True", "combo blue", "click btn1"]);
+    let run_log = std::fs::read_to_string(&log).unwrap();
+    assert!(run_log.contains("outputs: ") && run_log.contains("from yml"), "{run_log}");
+    let golden = image::open(dir.join("golden.png")).unwrap().to_rgb8();
+    assert_eq!(golden.get_pixel(golden.width() - 4, golden.height() - 4).0, [255, 0, 0]);
+
+    let (ok, events, out) = workflow(&["--button", "nothing"]);
+    assert!(!ok, "{out}");
+    assert_eq!(events.last().unwrap(), "Failed ", "{out}");
+    assert!(events.contains(&"PhaseFailed click".into()), "{out}");
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }
