@@ -13,11 +13,17 @@
       <TextBox x:Name="tb1" Text="abc" AutomationProperties.Name="tb1"/>
       <TextBox x:Name="tbLater" Text="before" AutomationProperties.Name="tbLater"/>
       <ComboBox x:Name="combo1" AutomationProperties.Name="combo1" SelectedIndex="1">
-        <ComboBoxItem Content="red"/>
+        <ComboBoxItem Content="red" Background="#FF00FF"/>
         <ComboBoxItem Content="green"/>
         <ComboBoxItem Content="blue"/>
       </ComboBox>
-      <TextBlock x:Name="swatch" Text="swatch" Background="#FF0000" Height="30"/>
+      <!-- For screen capture: a shift, flip or skew of even one pixel shows a wrong color. -->
+      <UniformGrid Columns="2" Rows="2" Height="60">
+        <TextBlock Text="cell red" Background="#FF0000" TextAlignment="Center"/>
+        <TextBlock Text="cell lime" Background="#00FF00" TextAlignment="Center"/>
+        <TextBlock Text="cell blue" Background="#0000FF" TextAlignment="Center"/>
+        <TextBlock Text="cell yellow" Background="#FFFF00" TextAlignment="Center"/>
+      </UniformGrid>
     </StackPanel>
     <StackPanel Margin="8">
       <TabControl x:Name="tabs1" AutomationProperties.Name="tabs1" Height="80">

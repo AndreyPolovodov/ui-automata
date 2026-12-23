@@ -64,6 +64,6 @@ phases:
         action: { type: Click, scope: app, selector: ">> [role=button][name={param.button}]" }
         expect: { type: ElementEnabled, scope: app, selector: ">> [role=button][name={param.button}]" }
 
-      - intent: take a picture of the red swatch
-        action: { type: CaptureSnapshot, scope: app, selector: ">> [name=swatch]", path: "{param.dir}/swatch.png" }
-        expect: { type: SnapshotMatches, actual: "{param.dir}/swatch.png", golden: "{param.dir}/golden.png", fuzz_pct: 2 }
+      - intent: take a picture of the red cell
+        action: { type: CaptureSnapshot, scope: app, selector: ">> [name='cell red']", path: "{param.dir}/cell.png" }
+        expect: { type: SnapshotMatches, actual: "{param.dir}/cell.png", golden: "{param.dir}/golden.png", fuzz_pct: 2 }

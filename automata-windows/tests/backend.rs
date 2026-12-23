@@ -174,6 +174,11 @@ impl App {
         .unwrap_or_else(|| panic!("no top-level [role={role}][name={name}]"))
     }
 
+    fn capture(&self, (x, y, w, h): (i32, i32, i32, i32)) -> image::RgbImage {
+        let png = self.desktop.capture_region(x, y, w as u32, h as u32).unwrap();
+        image::load_from_memory(&png).unwrap().to_rgb8()
+    }
+
     fn dump(&self) -> String {
         descendants(&self.window)
             .iter()
@@ -274,6 +279,9 @@ shared_tests! {
     scrolls_into_view,
     window_state_and_foreground,
     captures_screen_region,
+    captures_popup,
+    #[ignore = "known bug: uiautomation 0.22 makes width and height one pixel too large"]
+    bounds_are_exact,
     closed_window_goes_stale,
     list_windows_program,
     list_windows_program_shows_owned_windows,
@@ -589,7 +597,7 @@ fn modal_without_owner_is_top_level_dialog() {
 
 fn unsupported_patterns_are_errors(kit: Kit) {
     let app = App::start(kit);
-    let (btn, label) = (app.find("button", "btn1"), app.find("text", "swatch"));
+    let (btn, label) = (app.find("button", "btn1"), app.find("text", "cell red"));
     assert!(btn.toggle().is_err());
     assert!(btn.set_value("x").is_err());
     assert!(btn.expand_collapse(true).is_err());
@@ -647,17 +655,66 @@ fn window_state_and_foreground(kit: Kit) {
 fn captures_screen_region(kit: Kit) {
     let app = App::start(kit);
     Element::activate_window(&app.window).unwrap();
-    let (x, y, w, h) = Element::bounds(&app.find("text", "swatch")).unwrap();
-    let grab = || {
-        let png = app.desktop.capture_region(x, y, w as u32, h as u32).unwrap();
-        image::load_from_memory(&png).unwrap().to_rgb8()
+    let cell = |name| Element::bounds(&app.find("text", name)).unwrap();
+    let (red, yellow) = (cell("cell red"), cell("cell yellow"));
+    // Where the four cells meet, relative to the picture.
+    let (mid_x, mid_y) = (yellow.0 - red.0, yellow.1 - red.1);
+    let (w, h) = (mid_x * 2, mid_y * 2);
+
+    // Both sides of every border: a picture off by one pixel, flipped or skewed fails.
+    let wrong_pixels = || {
+        let picture = app.capture((red.0, red.1, w, h));
+        assert_eq!(picture.dimensions(), (w as u32, h as u32));
+        let mut wrong = vec![];
+        for (y, bottom) in [(0, false), (mid_y - 1, false), (mid_y, true), (h - 2, true)] {
+            for (x, right) in [(0, false), (mid_x - 1, false), (mid_x, true), (w - 2, true)] {
+                let expected = match (bottom, right) {
+                    (false, false) => [255, 0, 0],
+                    (false, true) => [0, 255, 0],
+                    (true, false) => [0, 0, 255],
+                    (true, true) => [255, 255, 0],
+                };
+                let actual = picture.get_pixel(x as u32, y as u32).0;
+                if actual != expected {
+                    wrong.push(format!("{x},{y}: {actual:?} instead of {expected:?}"));
+                }
+            }
+        }
+        wrong
     };
-    assert_eq!(grab().dimensions(), (w as u32, h as u32));
-    // Bottom right is clear of the caption.
-    eventually("red swatch on screen", || {
-        grab().get_pixel(w as u32 - 4, h as u32 - 4).0 == [255, 0, 0]
-    });
-    assert!(app.desktop.capture_region(x, y, 0, 10).is_err());
+    poll(Duration::from_secs(2), || wrong_pixels().is_empty().then_some(()))
+        .unwrap_or_else(|| panic!("wrong pixels: {:#?}", wrong_pixels()));
+
+    assert!(app.desktop.capture_region(red.0, red.1, 0, 10).is_err());
+}
+
+fn bounds_are_exact(kit: Kit) {
+    let app = App::start(kit);
+    let cell = |name| Element::bounds(&app.find("text", name)).unwrap();
+    let (red, yellow) = (cell("cell red"), cell("cell yellow"));
+    assert_eq!((red.0 + red.2, red.1 + red.3), (yellow.0, yellow.1), "the cells touch");
+}
+
+/// A drop-down is a window of its own, it must be in the picture like anything on the screen.
+fn captures_popup(kit: Kit) {
+    let app = App::start(kit);
+    Element::activate_window(&app.window).unwrap();
+    let combo = app.find("combo box", "combo1");
+    let is_magenta = |item: (i32, i32, i32, i32)| {
+        // Right of the text, away from the border.
+        app.capture(item).get_pixel(item.2 as u32 - 8, item.3 as u32 / 2).0 == [255, 0, 255]
+    };
+    combo.expand_collapse(true).unwrap();
+    app.expect_log("combo opened");
+    // The item moves while the drop-down is opening.
+    let item = poll(Duration::from_secs(2), || {
+        let item = Element::bounds(&app.find("list item", "red")).unwrap();
+        is_magenta(item).then_some(item)
+    })
+    .expect("open drop-down is not in the picture");
+    combo.expand_collapse(false).unwrap();
+    app.expect_log("combo closed");
+    eventually("closed drop-down gone from the picture", || !is_magenta(item));
 }
 
 fn closed_window_goes_stale(kit: Kit) {
