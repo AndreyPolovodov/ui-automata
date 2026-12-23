@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <AvaloniaVersion Condition="'$(AvaloniaVersion)' == ''">12.2.2</AvaloniaVersion>
+    <!-- Per version, so that builds against different versions do not overwrite each other. -->
+    <ArtifactsPath>$(MSBuildThisFileDirectory)../target/test-apps/$(AvaloniaVersion)</ArtifactsPath>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)EventLog.cs" />
+  </ItemGroup>
+</Project>

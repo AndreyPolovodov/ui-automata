@@ -38,6 +38,10 @@ Key concepts:
 ```sh
 # Unit + mock tests (Windows not required)
 cargo test -p ui-automata
+
+# Backend tests against the WPF and Avalonia apps in test-apps/: need the .NET SDK and an
+# interactive desktop, take the mouse and keyboard. One toolkit only: add `-- avalonia12::`
+cargo test -p automata-windows --test backend
 ```
 
 ## Linting all workflows
