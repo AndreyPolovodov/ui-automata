@@ -1,0 +1,13 @@
+[package]
+name = "automata-linux"
+description = "AT-SPI and X11 backend for ui-automata"
+version = { workspace = true }
+edition = "2024"
+license = "GPL-3.0-only"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ui-automata = { path = "../ui-automata", version = "0.1.0" }
+image = { workspace = true }
+serde = { workspace = true }
+x11rb = { version = "0.13", features = ["xkb", "xtest"] }
+zbus = "5"
