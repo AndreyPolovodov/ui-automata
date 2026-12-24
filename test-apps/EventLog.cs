@@ -4,5 +4,8 @@ namespace Automata.TestApp;
 static class EventLog
 {
     public static string Path = "";
-    public static void Write(string line) => System.IO.File.AppendAllText(Path, line + "\n");
+    public static void Write(string line)
+    {
+        if (Path != "") System.IO.File.AppendAllText(Path, line + "\n");
+    }
 }

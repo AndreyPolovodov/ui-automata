@@ -41,7 +41,8 @@ cargo test -p ui-automata
 
 # Backend tests against the WPF and Avalonia apps in test-apps/: need the .NET SDK and an
 # interactive desktop, take the mouse and keyboard. One toolkit only: add `-- avalonia12::`
-cargo test -p automata-windows --test backend
+# On Linux (X11 only) just Avalonia 12 runs; `--release` makes reading the tree 4 times faster
+cargo test -p automata-tools --test backend
 ```
 
 ## Linting all workflows

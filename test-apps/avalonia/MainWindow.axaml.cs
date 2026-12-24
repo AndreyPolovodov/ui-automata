@@ -18,7 +18,7 @@ class App : Application
     [STAThread]
     static void Main(string[] args)
     {
-        EventLog.Path = args[0];
+        EventLog.Path = args.FirstOrDefault("");
         AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
     }
 

@@ -256,6 +256,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "automata-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "automata-linux",
+ "automata-windows",
+ "chrono",
+ "clap",
+ "fern",
+ "image",
+ "log",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "time",
+ "ui-automata",
+ "windows",
+]
+
+[[package]]
 name = "automata-windows"
 version = "0.1.0"
 dependencies = [

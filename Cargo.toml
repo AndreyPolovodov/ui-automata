@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "automata-browser", # public
     "automata-linux",
+    "automata-tools",
     "automata-windows", # public
     "ui-automata", # public
 ]

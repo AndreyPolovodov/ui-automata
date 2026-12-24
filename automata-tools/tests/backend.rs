@@ -8,23 +8,21 @@
 //! back through the backend alone.
 //!
 //! Needs an interactive desktop session: takes the mouse, keyboard and foreground.
-#![cfg(target_os = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use automata_windows::{Desktop, UIElement};
+use automata_tools::{Desktop, UIElement};
 use ui_automata::{ClickType, Desktop as _, Element, ToggleValue};
-
-const OTHER_APP: &str = r"C:\Windows\System32\charmap.exe";
 
 /// Mouse, keyboard and foreground are global, so tests run one at a time.
 static DESKTOP_LOCK: Mutex<()> = Mutex::new(());
 
 /// UI toolkit of the app under test.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 enum Kit {
     Wpf,
     Avalonia11,
@@ -40,6 +38,11 @@ impl Kit {
     }
 
     // ── How the toolkits differ in what they expose. Workflow authors hit the same. ──
+
+    /// AT-SPI has no class; Avalonia gives it only for controls that have no name.
+    fn class_of_named_control(self, class: &str) -> Option<String> {
+        cfg!(windows).then(|| class.into())
+    }
 
     /// Avalonia does not mark modal windows as dialogs.
     fn dialog_role(self) -> &'static str {
@@ -94,7 +97,7 @@ impl Kit {
                 .expect("dotnet not found: the test apps need the .NET SDK");
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
             let name = self.process_name();
-            root.join(format!("target/test-apps/{version}/bin/{name}/debug/{name}.exe"))
+            root.join(format!("target/test-apps/{version}/bin/{name}/debug/{name}{}", std::env::consts::EXE_SUFFIX))
         })
     }
 }
@@ -111,7 +114,7 @@ struct App {
 impl App {
     fn start(kit: Kit) -> App {
         let lock = DESKTOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        automata_windows::init_com();
+        automata_tools::init();
         let log = std::env::temp_dir().join(format!("automata-fixture-{}.log", std::process::id()));
         std::fs::write(&log, "").unwrap();
         let mut child = Command::new(kit.exe()).arg(&log).spawn().unwrap();
@@ -254,7 +257,9 @@ fn descendants(root: &UIElement) -> Vec<UIElement> {
 /// Run every shared test against every toolkit, as `wpf::menu`, `avalonia12::menu`, ...
 macro_rules! shared_tests {
     ($($(#[$meta:meta])* $name:ident,)*) => {
+        #[cfg(target_os = "windows")]
         mod wpf { $(#[test] $(#[$meta])* fn $name() { super::$name(super::Kit::Wpf) })* }
+        #[cfg(target_os = "windows")]
         mod avalonia11 { $(#[test] $(#[$meta])* fn $name() { super::$name(super::Kit::Avalonia11) })* }
         mod avalonia12 { $(#[test] $(#[$meta])* fn $name() { super::$name(super::Kit::Avalonia12) })* }
     };
@@ -267,7 +272,7 @@ shared_tests! {
     mouse,
     double_click,
     keyboard,
-    #[ignore = "known bug: with a non-Latin default layout press_key drops the modifier and types the letter"]
+    #[cfg_attr(windows, ignore = "known bug: with a non-Latin default layout press_key drops the modifier and types the letter")]
     keyboard_shortcut,
     control_patterns,
     combo_box,
@@ -280,9 +285,10 @@ shared_tests! {
     window_state_and_foreground,
     captures_screen_region,
     captures_popup,
-    #[ignore = "known bug: uiautomation 0.22 makes width and height one pixel too large"]
+    #[cfg_attr(windows, ignore = "known bug: uiautomation 0.22 makes width and height one pixel too large")]
     bounds_are_exact,
     closed_window_goes_stale,
+    opens_application,
     list_windows_program,
     list_windows_program_shows_owned_windows,
     element_tree_program,
@@ -300,7 +306,7 @@ fn reads_initial_state(kit: Kit) {
 
     let btn = app.find("button", "btn1");
     assert_eq!(btn.automation_id().as_deref(), Some("btn1"));
-    assert_eq!(btn.class_name().as_deref(), Some("Button"));
+    assert_eq!(btn.class_name(), app.kit.class_of_named_control("Button"));
     assert_eq!(btn.help_text().as_deref(), Some("btn1 help"));
     assert_eq!(Element::text(&btn).unwrap(), "btn1");
     assert!(Element::is_enabled(&btn).unwrap());
@@ -588,6 +594,7 @@ fn hotkey_in_second_top_level_window(kit: Kit) {
 
 /// WPF only: Avalonia cannot open a modal window without an owner.
 #[test]
+#[cfg(target_os = "windows")]
 fn modal_without_owner_is_top_level_dialog() {
     let app = App::start(Kit::Wpf);
     app.find("button", "btnLogin").invoke().unwrap();
@@ -616,6 +623,7 @@ fn scrolls_into_view(kit: Kit) {
 }
 
 #[test]
+#[cfg(target_os = "windows")]
 fn message_box() {
     let app = App::start(Kit::Wpf);
     app.find("button", "btnMessageBox").invoke().unwrap();
@@ -732,30 +740,46 @@ fn closed_window_goes_stale(kit: Kit) {
     assert!(btn.invoke().is_err());
 }
 
-#[test]
-fn opens_application() {
+fn opens_application(kit: Kit) {
     let _lock = DESKTOP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    automata_windows::init_com();
+    automata_tools::init();
     let desktop = Desktop::new();
-    let pid = desktop.open_application(OTHER_APP).unwrap();
-    // `tasklist` is the witness here: this app writes no log.
-    let running = || {
-        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}")]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).contains("charmap.exe")
-    };
-    let started = running();
+    let pid = desktop.open_application(kit.exe().to_str().unwrap()).unwrap();
+    // The system is the witness here: the app writes no log when started without arguments.
+    let started = is_running(pid, kit);
     let window = poll(Duration::from_secs(10), || window_of(&desktop, pid));
     let closed = window.as_ref().is_some_and(|w| {
         let _ = Element::close(w);
-        poll(Duration::from_secs(5), || (!running()).then_some(())).is_some()
+        poll(Duration::from_secs(5), || (!is_running(pid, kit)).then_some(())).is_some()
     });
     if !closed {
-        let _ = automata_windows::kill_process_by_pid(pid);
+        kill(pid);
     }
     assert!(started, "returned pid is not the launched process");
     assert!(window.is_some(), "no window for the launched pid");
     assert!(closed, "close() did not end the app");
-    assert!(desktop.open_application(r"C:\no\such\app.exe").is_err());
+    assert!(desktop.open_application("/no/such/app.exe").is_err());
+}
+
+#[cfg(target_os = "windows")]
+fn is_running(pid: u32, kit: Kit) -> bool {
+    // `tasklist` cuts long names.
+    let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}")]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).contains(&kit.process_name()[..20])
+}
+
+#[cfg(target_os = "linux")]
+fn is_running(pid: u32, kit: Kit) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe.ends_with(kit.process_name()))
+}
+
+fn kill(pid: u32) {
+    let pid = pid.to_string();
+    let _ = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+    } else {
+        Command::new("kill").arg(&pid).status()
+    };
 }
 
 // ── Command-line programs ─────────────────────────────────────────────────────
@@ -824,7 +848,8 @@ fn element_tree_program(kit: Kit) {
     let select = |args: &[&str]| run(EXE, &[&["--process", kit.process_name()], args].concat());
     let (ok, out, err) = select(&["--selector", ">> [role=button][name~=tn1]"]);
     assert!(ok, "{err}");
-    let line = format!("[role=button][name=\"btn1\"][id=btn1][class=Button] rect=({x},{y},{w},{h})\n");
+    let class = kit.class_of_named_control("Button").map_or(String::new(), |c| format!("[class={c}]"));
+    let line = format!("[role=button][name=\"btn1\"][id=btn1]{class} rect=({x},{y},{w},{h})\n");
     assert_eq!(out, line);
 
     // Children are indented.

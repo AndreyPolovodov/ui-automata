@@ -2,17 +2,13 @@
 ///
 /// Usage:  list-windows
 
-#[cfg(not(target_os = "windows"))]
-fn main() {}
-
-#[cfg(target_os = "windows")]
 fn main() {
     use ui_automata::Desktop;
 
-    automata_windows::init_logging(None);
-    automata_windows::init_com();
+    automata_tools::init_logging(None);
+    automata_tools::init();
 
-    match Desktop::application_windows(&automata_windows::Desktop::new()) {
+    match Desktop::application_windows(&automata_tools::Desktop::new()) {
         Err(e) => {
             eprintln!("Error: {e}");
             std::process::exit(1);
@@ -26,7 +22,6 @@ fn main() {
 }
 
 /// Owned windows are children of their owner in the accessibility tree, not of the desktop.
-#[cfg(target_os = "windows")]
 fn print_window<E: ui_automata::Element>(w: &E, number: &str, indent: &str) {
     let pid = w.process_id().unwrap_or(0);
     let process = w.process_name().unwrap_or_else(|| format!("unknown-{pid}"));

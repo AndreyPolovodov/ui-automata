@@ -17,13 +17,6 @@
 ///   {"type":"Completed"}
 ///   {"type":"Failed","error":"..."}
 
-#[cfg(not(target_os = "windows"))]
-fn main() {
-    eprintln!("workflow runner only supports Windows.");
-    std::process::exit(1);
-}
-
-#[cfg(target_os = "windows")]
 static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
@@ -38,7 +31,6 @@ unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> windows::core::BOOL {
     }
 }
 
-#[cfg(target_os = "windows")]
 fn phase_event_to_json(evt: &ui_automata::PhaseEvent) -> String {
     use ui_automata::PhaseEvent;
     let v = match evt {
@@ -59,7 +51,6 @@ fn phase_event_to_json(evt: &ui_automata::PhaseEvent) -> String {
     v.to_string()
 }
 
-#[cfg(target_os = "windows")]
 fn tail_lines(path: &std::path::Path, n: usize) -> String {
     let content = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -70,7 +61,6 @@ fn tail_lines(path: &std::path::Path, n: usize) -> String {
     lines[skip..].join("\n")
 }
 
-#[cfg(target_os = "windows")]
 fn main() {
     use std::collections::HashMap;
     use std::io::IsTerminal as _;
@@ -106,7 +96,7 @@ fn main() {
         script_args: Vec<String>,
     }
 
-    automata_windows::init_com();
+    automata_tools::init();
 
     let cli = Cli::parse();
 
@@ -127,6 +117,7 @@ fn main() {
 
     // ── Detect pipe mode ───────────────────────────────────────────────────
     let pipe_mode = !std::io::stdout().is_terminal();
+    #[cfg(target_os = "windows")]
     if pipe_mode {
         unsafe extern "system" {
             fn FreeConsole() -> i32;
@@ -188,13 +179,15 @@ fn main() {
 
     // ── Initialise logging ─────────────────────────────────────────────────
     if pipe_mode {
-        automata_windows::init_logging_file_only(&log_path);
+        automata_tools::init_logging_file_only(&log_path);
     } else {
-        automata_windows::init_logging(Some(&log_path));
+        automata_tools::init_logging(Some(&log_path));
         log::info!("log → {}", log_path.display());
     }
 
     // ── Install CTRL+C handler (pipe mode: signals AtomicBool) ────────────
+    // Elsewhere CTRL+C simply ends the program.
+    #[cfg(target_os = "windows")]
     if pipe_mode {
         use windows::Win32::System::Console::SetConsoleCtrlHandler;
         unsafe {
@@ -217,7 +210,7 @@ fn main() {
         }
     };
 
-    let desktop = automata_windows::Desktop::new();
+    let desktop = automata_tools::Desktop::new();
     let mut executor = ui_automata::Executor::new(desktop);
 
     // ── Run ────────────────────────────────────────────────────────────────

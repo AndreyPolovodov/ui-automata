@@ -14,7 +14,7 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        EventLog.Path = args[0];
+        EventLog.Path = args.FirstOrDefault("");
         new Application().Run(new MainWindow());
     }
 }

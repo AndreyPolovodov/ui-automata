@@ -1,12 +1,8 @@
-/// Walk the full UIA element tree of a window and print it as YAML.
+/// Walk the full element tree of a window and print it as YAML.
 /// In --interactive mode, drops into a REPL for testing selectors against a snapshot.
 
-#[cfg(not(target_os = "windows"))]
-fn main() {}
-
-#[cfg(target_os = "windows")]
 #[derive(clap::Parser)]
-#[command(about = "Walk the UIA element tree of a window")]
+#[command(about = "Walk the element tree of a window")]
 struct Args {
     /// Window handle (hex: 0x1a2b3c or decimal). Takes priority over --process.
     #[arg(long)]
@@ -30,13 +26,12 @@ struct Args {
     interactive: bool,
 }
 
-#[cfg(target_os = "windows")]
 fn main() {
     use clap::Parser;
     let args = Args::parse();
 
-    automata_windows::init_logging(None);
-    automata_windows::init_com();
+    automata_tools::init_logging(None);
+    automata_tools::init();
 
     let hwnd = resolve_hwnd(&args);
 
@@ -45,49 +40,46 @@ fn main() {
     } else if let Some(selector) = &args.selector {
         run_selector(hwnd, selector, args.depth);
     } else {
-        let tree = match automata_windows::build_element_tree(
-            None,
-            None,
-            None,
-            None,
-            Some(hwnd),
-            usize::MAX,
-            None,
-        ) {
+        let tree = match automata_tools::snapshot_tree(hwnd) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("Failed: {e}");
                 std::process::exit(1);
             }
         };
+        let tree = serde_json::to_value(&tree).expect("Failed to serialize");
         let yaml = serde_yaml::to_string(&tree).expect("Failed to serialize to YAML");
         print!("{yaml}");
     }
 }
 
-#[cfg(target_os = "windows")]
 fn resolve_hwnd(args: &Args) -> u64 {
+    use ui_automata::{Desktop, Element};
+
     if let Some(hwnd_str) = &args.hwnd {
         return parse_hwnd(hwnd_str);
     }
     if let Some(process) = &args.process {
-        let windows = automata_windows::find_windows(process).unwrap_or_else(|e| {
-            eprintln!("Failed to list windows: {e}");
-            std::process::exit(1);
-        });
-        if windows.is_empty() {
+        let windows = Desktop::application_windows(&automata_tools::Desktop::new())
+            .unwrap_or_else(|e| {
+                eprintln!("Failed to list windows: {e}");
+                std::process::exit(1);
+            });
+        let window = windows
+            .iter()
+            .find(|w| w.process_name().is_some_and(|name| name.eq_ignore_ascii_case(process)));
+        let Some(window) = window else {
             eprintln!("No windows found for process {:?}", process);
             std::process::exit(1);
-        }
-        return windows[0].hwnd;
+        };
+        return window.hwnd().unwrap_or(0);
     }
     eprintln!("Either hwnd or --process is required");
     std::process::exit(1);
 }
 
-#[cfg(target_os = "windows")]
 fn run_selector(hwnd: u64, selector: &str, depth: usize) {
-    let root = match automata_windows::snapshot_tree(hwnd) {
+    let root = match automata_tools::snapshot_tree(hwnd) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("Failed to build tree: {e}");
@@ -114,8 +106,7 @@ fn run_selector(hwnd: u64, selector: &str, depth: usize) {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn print_node(node: &automata_windows::ElementNode, indent: usize, remaining_depth: usize) {
+fn print_node(node: &automata_tools::ElementNode, indent: usize, remaining_depth: usize) {
     let pad = "  ".repeat(indent);
     let mut out = format!("{pad}[role={}]", node.role);
     if !node.name.is_empty() {
@@ -144,7 +135,6 @@ fn print_node(node: &automata_windows::ElementNode, indent: usize, remaining_dep
     }
 }
 
-#[cfg(target_os = "windows")]
 fn parse_hwnd(s: &str) -> u64 {
     let result = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         u64::from_str_radix(hex, 16)
@@ -157,13 +147,12 @@ fn parse_hwnd(s: &str) -> u64 {
     })
 }
 
-#[cfg(target_os = "windows")]
 fn run_interactive(hwnd: u64) {
     use std::io::{BufRead, Write};
 
     eprint!("constructing element tree ...");
 
-    let root = match automata_windows::snapshot_tree(hwnd) {
+    let root = match automata_tools::snapshot_tree(hwnd) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("\nFailed: {e}");

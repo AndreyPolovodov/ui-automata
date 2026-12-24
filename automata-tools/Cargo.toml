@@ -1,0 +1,28 @@
+[package]
+name = "automata-tools"
+description = "Command-line programs of ui-automata, and the tests every backend must pass"
+version = { workspace = true }
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+ui-automata = { path = "../ui-automata", version = "0.1.0" }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+fern = { version = "0.7", features = ["colored"] }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+time = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+automata-windows = { path = "../automata-windows", version = "0.1.0" }
+windows = { workspace = true, features = ["Win32_System_Console"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+automata-linux = { path = "../automata-linux", version = "0.1.0" }
+
+[dev-dependencies]
+image = { workspace = true }
