@@ -506,6 +506,8 @@ pub struct MockDesktop {
     pub windows: Vec<MockElement>,
     pub foreground: Option<MockElement>,
     pub browser: MockBrowser,
+    /// Every pointer travel the runner set, in order.
+    pub mouse_moves: std::sync::Mutex<Vec<std::time::Duration>>,
 }
 
 impl MockDesktop {
@@ -514,6 +516,7 @@ impl MockDesktop {
             windows,
             foreground: None,
             browser: MockBrowser,
+            mouse_moves: Default::default(),
         }
     }
 }
@@ -536,6 +539,10 @@ impl Desktop for MockDesktop {
 
     fn foreground_window(&self) -> Option<MockElement> {
         self.foreground.clone()
+    }
+
+    fn set_mouse_move(&self, travel: std::time::Duration) {
+        self.mouse_moves.lock().unwrap().push(travel);
     }
 
     fn foreground_hwnd(&self) -> Option<u64> {

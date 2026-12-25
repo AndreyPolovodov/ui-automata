@@ -183,6 +183,11 @@ pub struct Defaults {
     /// Comparison parameters applied to all `SnapshotMatches` conditions.
     #[serde(default)]
     pub snapshot_matches: DefaultsSnapshotMatches,
+    /// How long the pointer travels to a click target before the press, e.g. `"500ms"`.
+    /// Default: 0 — the pointer jumps to the target. Subflows use their own value.
+    #[serde(default, with = "crate::duration::serde::option")]
+    #[schemars(schema_with = "crate::schema::duration_schema")]
+    pub mouse_move: Option<Duration>,
 }
 
 fn default_retry() -> RetryPolicy {
@@ -200,6 +205,7 @@ impl Default for Defaults {
             action_snapshot: false,
             recovery: DefaultsRecovery::default(),
             snapshot_matches: DefaultsSnapshotMatches::default(),
+            mouse_move: None,
         }
     }
 }

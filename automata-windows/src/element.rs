@@ -27,6 +27,47 @@ fn uia_rect(r: &uiautomation::types::Rect) -> visioncortex::BoundingRect {
     }
 }
 
+/// Pointer travel to a click target, ms: `defaults.mouse_move` of the running workflow.
+static MOUSE_MOVE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn set_mouse_move(travel: std::time::Duration) {
+    let ms = u64::try_from(travel.as_millis()).unwrap_or(u64::MAX);
+    MOUSE_MOVE_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn check_settled_pointer(
+    target: Point,
+    actual: Point,
+    check_window: impl FnOnce(i32, i32) -> Result<(), String>,
+) -> Result<(), String> {
+    // Absolute mouse input can round to a neighbouring pixel.
+    const TOLERANCE_PX: u32 = 2;
+    let (x, y) = (actual.get_x(), actual.get_y());
+    let (tx, ty) = (target.get_x(), target.get_y());
+    if x.abs_diff(tx) > TOLERANCE_PX || y.abs_diff(ty) > TOLERANCE_PX {
+        return Err(format!(
+            "cursor at ({x},{y}), expected ({tx},{ty}) — refusing click"
+        ));
+    }
+    // With auto_move disabled, the button press lands at the actual position.
+    check_window(x, y)
+}
+
+/// Moves the pointer to `target` in `defaults.mouse_move`, checks the window under it again
+/// and returns the mouse for the click. Hover keeps the library defaults: tooltips may need the travel.
+fn mouse_at(target: Point, pid: u32) -> Result<Mouse, UiError> {
+    /// Lets the application notice the pointer before the press that follows a fast move.
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
+    let ms = MOUSE_MOVE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let mouse = Mouse::new().move_time(ms);
+    mouse.move_to(target).map_err(map_err)?;
+    std::thread::sleep(SETTLE);
+    let actual = Mouse::get_cursor_pos().map_err(map_err)?;
+    check_settled_pointer(target, actual, |x, y| check_click_point(x, y, pid))
+        .map_err(UiError::Platform)?;
+    Ok(mouse.auto_move(false))
+}
+
 /// Wraps a `uiautomation::UIElement` with a convenient automation API.
 #[derive(Clone)]
 pub struct UIElement {
@@ -315,8 +356,9 @@ impl ui_automata::Element for UIElement {
             .map_err(map_err)
             .map_err(Into::<ui_automata::AutomataError>::into)?;
         check_click_point(cx, cy, pid).map_err(ui_automata::AutomataError::Platform)?;
-        Mouse::new()
-            .click(Point::new(cx, cy))
+        let target = Point::new(cx, cy);
+        mouse_at(target, pid)?
+            .click(target)
             .map_err(map_err)
             .map_err(Into::into)
     }
@@ -331,8 +373,9 @@ impl ui_automata::Element for UIElement {
             .map_err(map_err)
             .map_err(Into::<ui_automata::AutomataError>::into)?;
         check_click_point(cx, cy, pid).map_err(ui_automata::AutomataError::Platform)?;
-        Mouse::new()
-            .double_click(Point::new(cx, cy))
+        let target = Point::new(cx, cy);
+        mouse_at(target, pid)?
+            .double_click(target)
             .map_err(map_err)
             .map_err(Into::into)
     }
@@ -361,7 +404,6 @@ impl ui_automata::Element for UIElement {
             .map_err(map_err)
             .map_err(Into::<ui_automata::AutomataError>::into)?;
         check_click_point(px, py, pid).map_err(ui_automata::AutomataError::Platform)?;
-        let mouse = Mouse::new();
         if matches!(
             kind,
             ui_automata::ClickType::Triple | ui_automata::ClickType::Middle
@@ -373,10 +415,12 @@ impl ui_automata::Element for UIElement {
             };
             return crate::mouse_click(px, py, ct).map_err(ui_automata::AutomataError::Platform);
         }
+        let target = Point::new(px, py);
+        let mouse = mouse_at(target, pid)?;
         match kind {
-            ui_automata::ClickType::Left => mouse.click(Point::new(px, py)),
-            ui_automata::ClickType::Double => mouse.double_click(Point::new(px, py)),
-            ui_automata::ClickType::Right => mouse.right_click(Point::new(px, py)),
+            ui_automata::ClickType::Left => mouse.click(target),
+            ui_automata::ClickType::Double => mouse.double_click(target),
+            ui_automata::ClickType::Right => mouse.right_click(target),
             ui_automata::ClickType::Triple | ui_automata::ClickType::Middle => unreachable!(),
         }
         .map_err(map_err)
@@ -823,4 +867,32 @@ fn text_of(el: &uiautomation::UIElement) -> Result<String, UiError> {
         }
     }
     Ok(el.get_name().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Point, check_settled_pointer};
+
+    #[test]
+    fn rounding_is_allowed_but_window_is_checked_at_actual_position() {
+        check_settled_pointer(Point::new(100, 100), Point::new(98, 102), |x, y| {
+            assert_eq!((x, y), (98, 102));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn cursor_drift_on_either_axis_blocks_click() {
+        for actual in [Point::new(103, 100), Point::new(100, 97)] {
+            assert!(check_settled_pointer(Point::new(100, 100), actual, |_, _| Ok(())).is_err());
+        }
+    }
+
+    #[test]
+    fn wrong_process_blocks_click_even_if_cursor_has_not_moved() {
+        let target = Point::new(100, 100);
+        let result = check_settled_pointer(target, target, |_, _| Err("wrong process".into()));
+        assert_eq!(result, Err("wrong process".into()));
+    }
 }

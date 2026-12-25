@@ -420,6 +420,10 @@ impl ui_automata::Desktop for Desktop {
         }
     }
 
+    fn set_mouse_move(&self, travel: std::time::Duration) {
+        crate::element::set_mouse_move(travel);
+    }
+
     fn hwnd_z_order(&self) -> Vec<u64> {
         use windows::Win32::UI::WindowsAndMessaging::{
             GW_HWNDNEXT, GetTopWindow, GetWindow, IsWindowVisible,

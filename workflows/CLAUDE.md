@@ -13,7 +13,8 @@ A workflow is a YAML file with these top-level keys:
 - **`outputs`** — named values the workflow publishes; written via `Eval … output: name`
 - **`anchors`** — named UI element handles (see below)
 - **`phases`** — ordered list of work units; each has `steps` (or a `subflow` or `flow_control`)
-- **`defaults`** — fallback `timeout` and `action_snapshot` for all steps
+- **`defaults`** — fallback `timeout` and `action_snapshot` for all steps; `mouse_move` — how long the pointer
+  travels to a click target (`"500ms"`; default 0, the pointer jumps)
 
 **Anchors** are handles to UI elements:
 - `Root` — a top-level window; mounted once, lives for the whole workflow

@@ -264,7 +264,7 @@ fn check_snapshot_params(v: &MarkedYaml<'_>, path: &str, diags: &mut Vec<LintDia
 }
 
 fn lint_defaults(v: &MarkedYaml<'_>, diags: &mut Vec<LintDiag>) {
-    let known = ["timeout", "retry", "action_snapshot", "recovery", "snapshot_matches"];
+    let known = ["timeout", "retry", "action_snapshot", "recovery", "snapshot_matches", "mouse_move"];
     check_known_keys(v, &known, "defaults", diags);
     if let Some(s) = get(v, "snapshot_matches") {
         check_known_keys(s, SNAPSHOT_PARAMS, "defaults.snapshot_matches", diags);

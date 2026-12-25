@@ -77,6 +77,8 @@ impl WorkflowFile {
 
         // Set the depth on the DOM for anchor scoping.
         executor.dom.set_depth(depth);
+        let mouse_move = self.defaults.mouse_move.unwrap_or_default();
+        executor.desktop.set_mouse_move(mouse_move);
 
         let mut state = WorkflowState::new(self.defaults.action_snapshot);
         state.params = self.params_resolved.clone();
@@ -361,8 +363,9 @@ impl WorkflowFile {
                             }
                         }
                     }
-                    // Restore depth after subflow returns.
+                    // Restore depth and pointer travel after subflow returns.
                     executor.dom.set_depth(depth);
+                    executor.desktop.set_mouse_move(mouse_move);
                 }
 
                 YamlPhase::Action(phase) => {

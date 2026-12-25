@@ -295,6 +295,12 @@ pub trait Desktop: Send + 'static {
         vec![]
     }
 
+    /// How long the pointer travels to a click target before the press (`defaults.mouse_move`).
+    /// The workflow runner sets it at the start of every workflow and subflow.
+    fn set_mouse_move(&self, travel: std::time::Duration) {
+        let _ = travel;
+    }
+
     /// Top-level window handles in Z-order (topmost first).
     ///
     /// Used by the anchor resolver to prefer the topmost window of a process

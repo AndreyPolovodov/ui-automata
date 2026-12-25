@@ -883,3 +883,42 @@ fn parse_simulator_save_operation() {
     .unwrap();
     WorkflowFile::load_from_str(&s, &HashMap::new()).unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// A subflow clicks with its own `defaults.mouse_move` (0 when not set), and the parent gets
+/// its own value back after the subflow.
+#[test]
+fn subflow_uses_own_mouse_move_and_parent_gets_its_back() {
+    let child = write_temp(
+        "mouse_move_child",
+        r#"
+name: child
+phases:
+  - name: child_step
+    steps:
+      - intent: no-op
+        action: { type: NoOp }
+        expect: { type: Always }
+"#,
+    );
+    let parent = format!(
+        r#"
+name: parent
+defaults:
+  mouse_move: 500ms
+phases:
+  - name: run_child
+    subflow: {child}
+"#,
+        child = child.display()
+    );
+
+    let wf = WorkflowFile::load_from_str(&parent, &HashMap::new()).unwrap();
+    let mut executor = Executor::new(MockDesktop::new(vec![]));
+    wf.run(&mut executor, None, None).unwrap();
+
+    let ms = |v: u64| std::time::Duration::from_millis(v);
+    assert_eq!(
+        *executor.desktop.mouse_moves.lock().unwrap(),
+        vec![ms(500), ms(0), ms(500)]
+    );
+}

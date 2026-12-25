@@ -1404,6 +1404,11 @@
           "type": "boolean",
           "default": false
         },
+        "mouse_move": {
+          "description": "How long the pointer travels to a click target before the press, e.g. `\"500ms\"`.\nDefault: 0 — the pointer jumps to the target. Subflows use their own value.",
+          "type": "string",
+          "default": null
+        },
         "recovery": {
           "description": "Recovery defaults applied to all phases.",
           "$ref": "#/$defs/DefaultsRecovery"
