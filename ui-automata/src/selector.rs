@@ -409,6 +409,23 @@ fn collect_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<
     None
 }
 
+/// The first descendant of `parent` matching `step`, in DFS pre-order, that can be
+/// lifted by `step.ascend` levels, lifted. A match too close to the top is skipped,
+/// as `find_all` skips it.
+fn first_ascended_descendant<E: Element>(parent: &E, step: &PathStep) -> Option<E> {
+    for child in parent.children().ok()? {
+        if step_matches(step, &child) {
+            if let Some(lifted) = ascend_n(child.clone(), step.ascend) {
+                return Some(lifted);
+            }
+        }
+        if let Some(lifted) = first_ascended_descendant(&child, step) {
+            return Some(lifted);
+        }
+    }
+    None
+}
+
 /// Try every descendant of `parent` matching `step`, in DFS pre-order, as the
 /// origin for `rest`, and return the first complete match. The walk stops
 /// there: the rest of the subtree is never read.
@@ -445,7 +462,7 @@ fn find_first_with_step_parent<E: Element>(
         // Final step — track the step parent alongside the result.
         return match &step.combinator {
             Combinator::Root => {
-                if step_matches(step, origin) {
+                if step.nth.unwrap_or(0) == 0 && step_matches(step, origin) {
                     let el = origin.clone();
                     if step.ascend > 0 {
                         ascend_n(el, step.ascend).map(|a| (a, None))
@@ -458,19 +475,20 @@ fn find_first_with_step_parent<E: Element>(
             }
             Combinator::Child => {
                 let children = origin.children().ok()?;
-                let matched = apply_nth(
+                let mut matched = apply_nth(
                     children
                         .into_iter()
                         .filter(|c| step_matches(step, c))
                         .collect(),
                     step.nth,
                 )
-                .into_iter()
-                .next();
-                match matched {
-                    None => None,
-                    Some(el) if step.ascend > 0 => ascend_n(el, step.ascend).map(|a| (a, None)),
-                    Some(el) => Some((el, Some(origin.clone()))),
+                .into_iter();
+                if step.ascend > 0 {
+                    matched
+                        .find_map(|el| ascend_n(el, step.ascend))
+                        .map(|a| (a, None))
+                } else {
+                    matched.next().map(|el| (el, Some(origin.clone())))
                 }
             }
             Combinator::Descendant => {
@@ -488,8 +506,7 @@ fn find_first_with_step_parent<E: Element>(
                         }
                     })
                 } else if step.ascend > 0 {
-                    collect_first_with_parent(origin, step)
-                        .and_then(|(el, _)| ascend_n(el, step.ascend).map(|a| (a, None)))
+                    first_ascended_descendant(origin, step).map(|a| (a, None))
                 } else {
                     collect_first_with_parent(origin, step).map(|(el, parent)| (el, Some(parent)))
                 }

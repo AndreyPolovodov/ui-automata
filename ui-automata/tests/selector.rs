@@ -427,6 +427,8 @@ fn multi_step_first_match_agrees_with_find_all() {
         "Window >> Button[name=3]:parent >> Pane >> Button",
         "Window >> Button:ancestor(9) >> Button",
         "Window >> Pane >> Edit",
+        "Window:nth(0)",
+        "Window:nth(1)",
     ] {
         let all = sel(s).find_all(&root);
         let one = sel(s).find_one(&root);
@@ -436,6 +438,30 @@ fn multi_step_first_match_agrees_with_find_all() {
             "{s}"
         );
     }
+}
+
+/// A match too close to the top to go up `:ancestor(n)` levels is skipped, and the search
+/// takes the next one, as `find_all` does.
+#[test]
+fn first_match_skips_a_descendant_that_cannot_ascend() {
+    let root = MockElement::parent(
+        "Window",
+        "App",
+        vec![
+            MockElement::leaf("Button", "top"),
+            MockElement::parent("Pane", "P", vec![MockElement::leaf("Button", "deep")]),
+        ],
+    );
+    let s = "Window >> Button:ancestor(2)";
+
+    assert_eq!(
+        sel(s).find_all(&root).first().and_then(|e| e.name()),
+        Some("App".into())
+    );
+    assert_eq!(
+        sel(s).find_one(&root).and_then(|e| e.name()),
+        Some("App".into())
+    );
 }
 
 // ── OR values (pipe syntax) ───────────────────────────────────────────────────
