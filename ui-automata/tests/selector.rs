@@ -384,6 +384,60 @@ fn multi_step_child_then_descendant() {
     assert!(result.is_some());
 }
 
+/// A multi-step search stops at the first complete match: the rest of the window is not read.
+#[test]
+fn multi_step_stops_at_first_match() {
+    let pane = |name: &str, button: &str| {
+        MockElement::parent("Pane", name, vec![MockElement::leaf("Button", button)])
+    };
+    let rest = (0..100).map(|i| pane(&format!("P{i}"), "Open"));
+    let children = [pane("Empty", "Save"), pane("Main", "Open")];
+    let root = MockElement::parent("Window", "App", children.into_iter().chain(rest).collect());
+
+    let before = MockElement::children_reads();
+    let (_, parent) = sel("Window >> Pane >> Button[name=Open]")
+        .find_one_with_parent(&root)
+        .unwrap();
+
+    assert_eq!(parent.unwrap().name(), Some("Main".into()));
+    // Window, then Pane "Empty" and its button twice (as an origin and in the walk), then Pane "Main".
+    assert_eq!(MockElement::children_reads() - before, 6);
+}
+
+/// The first match is the same element that `find_all` returns first.
+#[test]
+fn multi_step_first_match_agrees_with_find_all() {
+    let leaf = |name: &str| MockElement::leaf("Button", name);
+    let pane = |name: &str, children| MockElement::parent("Pane", name, children);
+    let root = MockElement::parent(
+        "Window",
+        "App",
+        vec![
+            pane("A", vec![pane("B", vec![leaf("1")]), leaf("2")]),
+            pane("C", vec![leaf("3"), pane("B", vec![leaf("4"), leaf("5")])]),
+        ],
+    );
+    for s in [
+        "Window >> Pane >> Button",
+        "Window >> Pane > Button",
+        "Window >> Pane[name=B] > Button",
+        "Window >> Pane[name=B]:parent > Button",
+        "Window >> Pane[name=B] >> Button:nth(1)",
+        "Window >> Pane:nth(2) >> Button",
+        "Window >> Button[name=3]:parent >> Pane >> Button",
+        "Window >> Button:ancestor(9) >> Button",
+        "Window >> Pane >> Edit",
+    ] {
+        let all = sel(s).find_all(&root);
+        let one = sel(s).find_one(&root);
+        assert_eq!(
+            one.and_then(|e| e.name()),
+            all.first().and_then(|e| e.name()),
+            "{s}"
+        );
+    }
+}
+
 // ── OR values (pipe syntax) ───────────────────────────────────────────────────
 
 #[test]

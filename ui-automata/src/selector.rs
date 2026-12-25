@@ -167,10 +167,7 @@ impl SelectorPath {
     /// Uses an early-exit strategy: descendant searches stop as soon as the
     /// first match is found, avoiding a full DFS of the entire subtree.
     pub fn find_one<E: Element>(&self, root: &E) -> Option<E> {
-        if self.steps.is_empty() {
-            return None;
-        }
-        match_steps(root, &self.steps, Some(1)).into_iter().next()
+        self.find_one_with_parent(root).map(|(el, _)| el)
     }
 
     /// Find all elements matching this path, starting from `root`.
@@ -178,7 +175,7 @@ impl SelectorPath {
         if self.steps.is_empty() {
             return vec![];
         }
-        match_steps(root, &self.steps, None)
+        match_steps(root, &self.steps)
     }
 
     /// Test whether a single element matches the first step of this path
@@ -297,10 +294,7 @@ fn ascend_n<E: Element>(el: E, n: usize) -> Option<E> {
 /// Recursively resolve steps against a candidate pool.
 /// `steps[0]` describes how to find candidates relative to `origin`;
 /// remaining steps are applied to each candidate's subtree.
-///
-/// `limit` caps how many total results are collected. `find_one` passes
-/// `Some(1)`; `find_all` passes `None` (unlimited).
-fn match_steps<E: Element>(origin: &E, steps: &[PathStep], limit: Option<usize>) -> Vec<E> {
+fn match_steps<E: Element>(origin: &E, steps: &[PathStep]) -> Vec<E> {
     let step = &steps[0];
     let rest = &steps[1..];
 
@@ -333,16 +327,7 @@ fn match_steps<E: Element>(origin: &E, steps: &[PathStep], limit: Option<usize>)
         Combinator::Descendant => {
             // All descendants (depth-first).
             let mut acc = vec![];
-            // Apply early-exit only when this is the last step and no :nth
-            // filter is present. :nth needs the full candidate list to pick
-            // the correct sibling; multi-step limits are handled in the
-            // flat_map below.
-            let step_limit = if rest.is_empty() && step.nth.is_none() {
-                limit
-            } else {
-                None
-            };
-            collect_descendants(origin, step, &mut acc, step_limit);
+            collect_descendants(origin, step, &mut acc, None);
             acc
         }
     };
@@ -363,16 +348,10 @@ fn match_steps<E: Element>(origin: &E, steps: &[PathStep], limit: Option<usize>)
     if rest.is_empty() {
         candidates
     } else {
-        // For multi-step paths, stop collecting once the limit is reached.
-        let mut results = Vec::new();
-        for c in candidates {
-            let remaining = limit.map(|l| l.saturating_sub(results.len()));
-            results.extend(match_steps(&c, rest, remaining));
-            if limit.is_some_and(|l| results.len() >= l) {
-                break;
-            }
-        }
-        results
+        candidates
+            .iter()
+            .flat_map(|c| match_steps(c, rest))
+            .collect()
     }
 }
 
@@ -425,6 +404,30 @@ fn collect_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<
         }
         if let Some(found) = collect_first_with_parent(&child, step) {
             return Some(found);
+        }
+    }
+    None
+}
+
+/// Try every descendant of `parent` matching `step`, in DFS pre-order, as the
+/// origin for `rest`, and return the first complete match. The walk stops
+/// there: the rest of the subtree is never read.
+fn find_first_via_descendants<E: Element>(
+    parent: &E,
+    step: &PathStep,
+    rest: &[PathStep],
+) -> Option<(E, Option<E>)> {
+    for child in parent.children().ok()? {
+        if step_matches(step, &child) {
+            let found = ascend_n(child.clone(), step.ascend)
+                .and_then(|origin| find_first_with_step_parent(&origin, rest));
+            if found.is_some() {
+                return found;
+            }
+        }
+        let found = find_first_via_descendants(&child, step, rest);
+        if found.is_some() {
+            return found;
         }
     }
     None
@@ -494,8 +497,13 @@ fn find_first_with_step_parent<E: Element>(
         };
     }
 
-    // Not the final step: find candidates for this step (no early-exit needed
-    // since we need all of them to recurse into), then descend.
+    // Not the final step. Without :nth, descendants are tried one by one so that
+    // the walk stops at the first complete match.
+    if matches!(step.combinator, Combinator::Descendant) && step.nth.is_none() {
+        return find_first_via_descendants(origin, step, rest);
+    }
+
+    // Otherwise find all candidates for this step, then descend.
     let candidates: Vec<E> = match &step.combinator {
         Combinator::Root => {
             if step_matches(step, origin) {

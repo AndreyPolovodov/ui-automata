@@ -1,11 +1,16 @@
 /// Minimal mock implementations of `Element` and `Desktop` for unit tests.
 ///
 /// Enabled via `#[cfg(any(test, feature = "mock"))]`.
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use crate::{AutomataError, Browser, ClickType, Desktop, Element, TabInfo, ToggleValue};
 
 // ── MockElement ───────────────────────────────────────────────────────────────
+
+thread_local! {
+    static CHILDREN_READS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// A scriptable element node. Use the builder helpers to construct trees.
 #[derive(Clone)]
@@ -200,6 +205,11 @@ impl MockElement {
         *self.inner.alive.lock().unwrap()
     }
 
+    /// How many times `children()` was called on this thread, on any element.
+    pub fn children_reads() -> usize {
+        CHILDREN_READS.get()
+    }
+
     /// Replace the element's children (simulates UI rebuild).
     pub fn set_children(&self, children: Vec<MockElement>) {
         for child in &children {
@@ -275,6 +285,7 @@ impl Element for MockElement {
     }
 
     fn children(&self) -> Result<Vec<Self>, AutomataError> {
+        CHILDREN_READS.set(CHILDREN_READS.get() + 1);
         self.check_alive()?;
         Ok(self.inner.children.lock().unwrap().clone())
     }
