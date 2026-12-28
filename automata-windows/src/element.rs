@@ -447,8 +447,7 @@ impl ui_automata::Element for UIElement {
             .map_err(map_err)
             .map_err(Into::<ui_automata::AutomataError>::into)?;
         check_keyboard_target(pid).map_err(ui_automata::AutomataError::Platform)?;
-        Keyboard::new()
-            .send_keys(&crate::input::normalise_key(key))
+        crate::input::send_keys(key)
             .map_err(map_err)
             .map_err(Into::into)
     }

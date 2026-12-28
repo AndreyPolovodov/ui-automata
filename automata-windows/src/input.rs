@@ -8,11 +8,13 @@ mod windows_impl {
     use std::mem::size_of;
 
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+        ActivateKeyboardLayout, INPUT, INPUT_0, INPUT_MOUSE, KLF_NOTELLSHELL, LoadKeyboardLayoutW,
+        MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+        MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+        MOUSEINPUT, SendInput,
     };
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    use windows::core::w;
 
     use crate::mouse::ClickType;
 
@@ -134,9 +136,48 @@ mod windows_impl {
     /// Special keys: `{enter}`, `{tab}`, `{esc}`, `{home}`, `{end}`, `{delete}`, `{backspace}`, `{up}`, `{down}`.
     /// Literal braces/parens: `{{` `}}` `{(` `{)`.
     pub fn key_press(keys: &str) -> Result<(), String> {
-        uiautomation::inputs::Keyboard::new()
-            .send_keys(&normalise_key(keys))
-            .map_err(|e| format!("key_press failed: {e}"))
+        send_keys(keys).map_err(|e| format!("key_press failed: {e}"))
+    }
+
+    /// Send `keys` to the focused window. Shortcuts do not depend on the keyboard layout.
+    pub(crate) fn send_keys(keys: &str) -> uiautomation::Result<()> {
+        let keys = normalise_key(keys);
+        let send = || uiautomation::inputs::Keyboard::new().send_keys(&keys);
+        if is_shortcut(&keys) {
+            with_us_layout(send)
+        } else {
+            send()
+        }
+    }
+
+    /// True when `keys` hold Ctrl, Alt or Win: the letters are then keys, not text.
+    fn is_shortcut(keys: &str) -> bool {
+        keys.split('{').skip(1).any(|part| {
+            let name = part.split('}').next().unwrap_or("").to_lowercase();
+            ["ctrl", "control", "alt", "menu", "win"]
+                .iter()
+                .any(|modifier| name.contains(modifier))
+        })
+    }
+
+    /// Run `f` with the US layout active in the calling thread, then restore the previous one.
+    ///
+    /// uiautomation looks a letter up in the layout of its own thread. A layout without Latin
+    /// letters (Russian) has no key for it, so the letter goes out as a Unicode character, which
+    /// no shortcut handler sees. The layout of the target window stays as it is.
+    fn with_us_layout<T>(f: impl FnOnce() -> T) -> T {
+        let previous = unsafe {
+            LoadKeyboardLayoutW(w!("00000409"), KLF_NOTELLSHELL)
+                .and_then(|us| ActivateKeyboardLayout(us, Default::default()))
+        };
+        if let Err(e) = &previous {
+            log::warn!("US keyboard layout is not available, shortcuts may be lost: {e}");
+        }
+        let result = f();
+        if let Ok(previous) = previous {
+            let _ = unsafe { ActivateKeyboardLayout(previous, Default::default()) };
+        }
+        result
     }
 
     /// Convert `ctrl+shift+a` style combos to uiautomation `{ctrl}{shift}a` syntax.
