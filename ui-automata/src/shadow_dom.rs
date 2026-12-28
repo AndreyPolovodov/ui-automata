@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::{
     AutomataError, Browser, Desktop, Element, SelectorPath, TabHandle, WindowOwner,
-    node_cache::{NodeCache, is_live},
+    node_cache::{NodeCache, is_live, is_shown},
     registry::{AnchorDef, LaunchContext, LaunchWait, Tier},
     snapshot::{SNAP_DEPTH, SnapNode},
 };
@@ -329,6 +329,8 @@ impl<D: Desktop> ShadowDom<D> {
     ///    fall through to full DFS.
     /// 4. **Cache miss** → full `find_one` traversal from the anchor root;
     ///    cache both the result and its step-parent for next time.
+    ///    A selector that starts from a container (`>> [id=Toolbar] >> …`) is first
+    ///    tried in the container found for an earlier selector.
     ///
     /// The cache is cleared whenever the scope anchor is re-resolved or unmounted.
     pub fn find_descendant(
@@ -357,43 +359,35 @@ impl<D: Desktop> ShadowDom<D> {
             )));
         }
 
+        if selector.has_position() {
+            return Ok(self.get(scope, desktop).ok().and_then(|root| selector.find_one(root)));
+        }
+
         let sel_key = selector.to_string();
 
-        if let Some(cached) = self.nodes.found(&key, &sel_key) {
-            // Do not trust the cached element handle directly: WPF automation peers can
+        if let Some(step_parent) = self.nodes.found_parent(&key, &sel_key) {
+            // Do not trust an element handle found earlier: WPF automation peers can
             // remain "live" (is_visible().is_ok(), has_parent() true) after the underlying
             // visual element has been detached and replaced by a new peer.  Always
             // re-validate by re-running the last selector step from the cached step-parent.
             // This is slightly more expensive than a direct handle reuse but is O(siblings)
             // rather than O(whole subtree), and guarantees correctness for toggled buttons,
             // dynamic lists, and any other WPF replace-on-state-change patterns.
-            if let Some(step_parent) = self.nodes.found_parent(&key, &sel_key) {
-                if is_live(&step_parent) {
-                    if let Some(el) = selector.find_one_from_step_parent(&step_parent) {
-                        // Re-found under the same parent — refresh the cache entry.
-                        self.nodes
-                            .set_found(&key, sel_key, el.clone(), Some(step_parent));
-                        return Ok(Some(el));
-                    }
-                    // Not under the same parent anymore — element moved or gone.
-                    // Clear and fall through to full DFS.
-                    self.nodes.remove_found(&key, &sel_key);
-                    // Fall through to full DFS in case element moved elsewhere.
-                } else {
-                    // Step-parent is also stale — do not give up; the element may have
-                    // re-appeared under a new parent (WPF dynamic item replacement).
-                    self.nodes.remove_found(&key, &sel_key);
-                    // Fall through to full DFS.
+            if is_shown(&step_parent) {
+                if let Some(el) = selector.find_one_from_step_parent(&step_parent) {
+                    return Ok(Some(el));
                 }
-            } else {
-                // No step-parent stored (root-step match): fall back to checking the
-                // element handle directly, then full DFS if stale.
-                if is_live(&cached) {
-                    return Ok(Some(cached));
-                }
-                self.nodes.remove_found(&key, &sel_key);
-                // Fall through to full DFS.
             }
+            // The element moved or is gone, or its parent was replaced (WPF dynamic item
+            // replacement): forget the parent and fall through to full DFS.
+            self.nodes.remove_found(&key, &sel_key);
+        } else if let Some(cached) = self.nodes.found(&key, &sel_key) {
+            // No step-parent stored (root-step match): fall back to checking the
+            // element handle directly, then full DFS if stale.
+            if is_live(&cached) {
+                return Ok(Some(cached));
+            }
+            self.nodes.remove_found(&key, &sel_key);
         }
 
         // Slow path: full traversal from the anchor root.
@@ -401,12 +395,26 @@ impl<D: Desktop> ShadowDom<D> {
             Ok(el) => el.clone(),
             Err(_) => return Ok(None),
         };
-        let found = selector.find_one_with_parent(&root);
-        if let Some((ref el, ref parent)) = found {
+        let found = match selector.container_key() {
+            Some(container) => {
+                let known = self
+                    .nodes
+                    .take_container_parent(&key, &container)
+                    .filter(is_shown);
+                let (found, parent) = selector.find_one_in_container(&root, known);
+                if let Some(parent) = parent {
+                    self.nodes.set_container_parent(&key, container, parent);
+                }
+                found
+            }
+            None => selector.find_one_with_parent(&root),
+        };
+        Ok(found.map(|(el, parent)| {
+            let shared = selector.names_place();
             self.nodes
-                .set_found(&key, sel_key, el.clone(), parent.clone());
-        }
-        Ok(found.map(|(el, _)| el))
+                .set_found(&key, sel_key, el.clone(), parent, shared);
+            el
+        }))
     }
 
     // ── Internal resolution ───────────────────────────────────────────────────

@@ -392,6 +392,13 @@ impl ui_automata::Element for UIElement {
             .map(|v| v.into_iter().map(UIElement::new).collect())
     }
 
+    fn is_same(&self, other: &Self) -> bool {
+        match (self.inner.get_runtime_id(), other.inner.get_runtime_id()) {
+            (Ok(a), Ok(b)) => !a.is_empty() && a == b,
+            _ => false,
+        }
+    }
+
     fn has_parent(&self) -> bool {
         let Ok(auto) = UIAutomation::new_direct() else {
             return false;

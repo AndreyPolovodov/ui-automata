@@ -173,6 +173,11 @@ pub trait Element: Clone + 'static {
         None
     }
 
+    /// Whether both handles point to the same element. `false` when it is not known.
+    fn is_same(&self, _other: &Self) -> bool {
+        false
+    }
+
     // ── Interactions ─────────────────────────────────────────────────────────
 
     fn click(&self) -> Result<(), AutomataError>;
