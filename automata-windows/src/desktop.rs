@@ -80,6 +80,70 @@ impl Desktop {
             .map(|v| v.into_iter().map(UIElement::new).collect())
     }
 
+    /// Top-level windows of one program, or one known window. The rest are never asked, so a
+    /// program that does not respond delays only the search for its own windows.
+    pub fn windows_of(&self, owner: ui_automata::WindowOwner) -> Result<Vec<UIElement>, UiError> {
+        use std::collections::HashMap;
+        use ui_automata::WindowOwner;
+        use uiautomation::UIAutomation;
+        use uiautomation::types::ControlType;
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
+        };
+
+        unsafe extern "system" fn add(hwnd: HWND, all: LPARAM) -> windows::core::BOOL {
+            unsafe { (*(all.0 as *mut Vec<HWND>)).push(hwnd) };
+            true.into()
+        }
+        // The same windows that UIA puts right under the desktop: an owned window is a child of
+        // its owner there, and a cloaked one is never shown.
+        let on_desktop = |hwnd: HWND| unsafe {
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut u32 as *mut _,
+                size_of::<u32>() as u32,
+            );
+            IsWindowVisible(hwnd).as_bool()
+                && cloaked == 0
+                && !GetWindow(hwnd, GW_OWNER)
+                    .is_ok_and(|o| !o.is_invalid() && IsWindowVisible(o).as_bool())
+        };
+
+        let mut all: Vec<HWND> = vec![];
+        unsafe { EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize)) }
+            .map_err(|e| UiError::Platform(e.to_string()))?;
+        let mut names: HashMap<u32, bool> = HashMap::new();
+        let auto = UIAutomation::new_direct().map_err(|e| UiError::Platform(e.to_string()))?;
+        Ok(all
+            .into_iter()
+            .filter(|&hwnd| on_desktop(hwnd))
+            .filter(|&hwnd| {
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+                match owner {
+                    WindowOwner::Hwnd(h) => hwnd.0 as u64 == h,
+                    WindowOwner::Pid(p) => pid == p,
+                    WindowOwner::Process(name) => *names.entry(pid).or_insert_with(|| {
+                        crate::get_process_name(pid as i32)
+                            .is_ok_and(|n| n.to_lowercase() == name.to_lowercase())
+                    }),
+                }
+            })
+            .filter_map(|hwnd| auto.element_from_handle(hwnd.into()).ok())
+            .filter(|e| {
+                matches!(
+                    e.get_control_type(),
+                    Ok(ControlType::Window | ControlType::Pane)
+                )
+            })
+            .map(UIElement::new)
+            .collect())
+    }
+
     /// Launch an application and return its process ID.
     ///
     /// Launch strategies tried in order:
@@ -390,6 +454,13 @@ impl ui_automata::Desktop for Desktop {
 
     fn application_windows(&self) -> Result<Vec<UIElement>, ui_automata::AutomataError> {
         self.application_windows().map_err(Into::into)
+    }
+
+    fn windows_of(
+        &self,
+        owner: ui_automata::WindowOwner,
+    ) -> Result<Vec<UIElement>, ui_automata::AutomataError> {
+        self.windows_of(owner).map_err(Into::into)
     }
 
     fn open_application(&self, exe: &str) -> Result<u32, ui_automata::AutomataError> {

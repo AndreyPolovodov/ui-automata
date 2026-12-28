@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    AutomataError, Browser, Desktop, Element, SelectorPath, TabHandle,
+    AutomataError, Browser, Desktop, Element, SelectorPath, TabHandle, WindowOwner,
     node_cache::{NodeCache, is_live},
     registry::{AnchorDef, LaunchContext, LaunchWait, Tier},
     snapshot::{SNAP_DEPTH, SnapNode},
@@ -421,12 +421,15 @@ impl<D: Desktop> ShadowDom<D> {
 
         let found: D::Elem = match def.parent.as_deref() {
             None => {
-                let windows = desktop.application_windows()?;
                 // After first resolution, locks[key].hwnd holds the exact window handle.
                 // Re-resolution is constrained to that HWND so the anchor cannot drift to
                 // a different window of the same process (same PID but different HWND).
                 if let Some(meta) = self.locks.get(key) {
                     let locked_hwnd = meta.hwnd;
+                    let windows = match locked_hwnd {
+                        Some(hwnd) => desktop.windows_of(WindowOwner::Hwnd(hwnd))?,
+                        None => desktop.application_windows()?,
+                    };
                     windows
                         .into_iter()
                         .find(|w| w.hwnd() == locked_hwnd)
@@ -443,6 +446,11 @@ impl<D: Desktop> ShadowDom<D> {
                     // then additionally by launch_context strategy if present.
                     let effective_pid = def.pid;
                     let proc_filter = def.process_name.as_deref().map(|s| s.to_lowercase());
+                    let windows = match (effective_pid, proc_filter.as_deref()) {
+                        (Some(pid), _) => desktop.windows_of(WindowOwner::Pid(pid))?,
+                        (None, Some(name)) => desktop.windows_of(WindowOwner::Process(name))?,
+                        (None, None) => desktop.application_windows()?,
+                    };
                     let mut candidates: Vec<_> = windows
                         .into_iter()
                         .filter(|w| {

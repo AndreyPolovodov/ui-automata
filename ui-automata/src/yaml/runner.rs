@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     AnchorDef, AutomataError, Desktop, Executor, LaunchContext, LaunchWait, Plan, RecoveryHandler,
-    executor::WorkflowState, platform::Element,
+    WindowOwner, executor::WorkflowState, platform::Element,
 };
 
 use super::{PhaseEvent, WorkflowFile, YamlPhase, YamlRecoveryHandler, YamlRecoveryHandlerDef};
@@ -150,13 +150,13 @@ impl WorkflowFile {
                         "launch: waiting for '{anchor_name}' window (process={anchor_process}, timeout={timeout:?})"
                     );
                     loop {
-                        let windows = executor.desktop.application_windows().unwrap_or_default();
-                        let found = windows.iter().any(|w| {
-                            w.process_name()
-                                .map(|n| n.to_lowercase() == anchor_process)
-                                .unwrap_or(false)
-                                && w.hwnd().map_or(false, |h| !pre_hwnds.contains(&h))
-                        });
+                        let windows = executor
+                            .desktop
+                            .windows_of(WindowOwner::Process(&anchor_process))
+                            .unwrap_or_default();
+                        let found = windows
+                            .iter()
+                            .any(|w| w.hwnd().map_or(false, |h| !pre_hwnds.contains(&h)));
                         if found {
                             break;
                         }
@@ -189,19 +189,16 @@ impl WorkflowFile {
                         launch.wait
                     );
                     loop {
-                        let windows = executor.desktop.application_windows().unwrap_or_default();
-                        let found = match launch.wait {
-                            LaunchWait::NewPid => windows
-                                .iter()
-                                .any(|w| w.process_id().map_or(false, |p| p == pid)),
-                            LaunchWait::NewWindow => windows.iter().any(|w| {
-                                w.process_name()
-                                    .map(|n| n.to_lowercase() == process_name)
-                                    .unwrap_or(false)
-                                    && w.hwnd().map_or(false, |h| !pre_hwnds.contains(&h))
-                            }),
+                        let owner = match launch.wait {
+                            LaunchWait::NewPid => WindowOwner::Pid(pid),
+                            LaunchWait::NewWindow => WindowOwner::Process(&process_name),
                             LaunchWait::MatchAny => unreachable!(),
                         };
+                        let windows = executor.desktop.windows_of(owner).unwrap_or_default();
+                        let found = launch.wait == LaunchWait::NewPid && !windows.is_empty()
+                            || windows
+                                .iter()
+                                .any(|w| w.hwnd().map_or(false, |h| !pre_hwnds.contains(&h)));
                         if found {
                             break;
                         }

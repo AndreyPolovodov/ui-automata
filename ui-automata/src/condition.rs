@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::{
-    AutomataError, Browser, Desktop, Element, SelectorPath, ShadowDom, ToggleValue,
+    AutomataError, Browser, Desktop, Element, SelectorPath, ShadowDom, ToggleValue, WindowOwner,
     action::sub_output,
     output::Output,
 };
@@ -819,18 +819,13 @@ impl Condition {
                 pid,
                 process,
             } => {
-                let proc_filter = process.as_deref().map(|s| s.to_lowercase());
-                Ok(desktop
-                    .application_windows()
+                let windows = match process.as_deref() {
+                    Some(name) => desktop.windows_of(WindowOwner::Process(name)),
+                    None => desktop.application_windows(),
+                };
+                Ok(windows
                     .unwrap_or_default()
                     .iter()
-                    .filter(|w| {
-                        proc_filter.as_deref().map_or(true, |pf| {
-                            w.process_name()
-                                .map(|n| n.to_lowercase() == pf)
-                                .unwrap_or(false)
-                        })
-                    })
                     .any(|w| {
                         let title_ok = title
                             .as_ref()
@@ -844,28 +839,21 @@ impl Condition {
                     }))
             }
             Condition::ProcessRunning { process } => {
-                let target = process.to_lowercase();
-                Ok(desktop
-                    .application_windows()
+                Ok(!desktop
+                    .windows_of(WindowOwner::Process(process))
                     .unwrap_or_default()
-                    .iter()
-                    .any(|w| {
-                        w.process_name()
-                            .map(|n| n.to_lowercase() == target)
-                            .unwrap_or(false)
-                    }))
+                    .is_empty())
             }
             Condition::WindowClosed { anchor } => {
-                let windows = desktop.application_windows().unwrap_or_default();
                 if let Some(hwnd) = dom.anchor_hwnd(anchor) {
                     // HWND-locked anchor: closed when that specific window is gone.
-                    Ok(!windows.iter().any(|w| w.hwnd() == Some(hwnd)))
+                    let windows = desktop.windows_of(WindowOwner::Hwnd(hwnd));
+                    Ok(windows.unwrap_or_default().is_empty())
                 } else if let Some(pid) = dom.anchor_pid(anchor) {
                     // PID-only anchor (e.g. single-instance process): closed when
                     // no window exists for that process.
-                    Ok(!windows
-                        .iter()
-                        .any(|w| w.process_id().map_or(false, |p| p == pid)))
+                    let windows = desktop.windows_of(WindowOwner::Pid(pid));
+                    Ok(windows.unwrap_or_default().is_empty())
                 } else {
                     // Unpinned anchor: closed when re-resolution fails.
                     Ok(dom.get(anchor, desktop).is_err())
