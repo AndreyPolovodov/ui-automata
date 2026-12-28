@@ -53,6 +53,8 @@ pub struct ShadowDom<D: Desktop> {
     nodes: NodeCache<D::Elem>,
     /// Last-known tree snapshot per anchor, used by `sync` to detect changes.
     snapshots: HashMap<String, SnapNode>,
+    /// Whether resolved anchors keep a snapshot as the baseline for `sync`.
+    track_changes: bool,
     /// Lock state captured on first resolution of each root anchor.
     /// Combines HWND (for drift prevention) and PID (for `anchor_pid()`)
     /// in a single typed map.
@@ -74,6 +76,7 @@ impl<D: Desktop> ShadowDom<D> {
             defs: HashMap::new(),
             nodes: NodeCache::new(),
             snapshots: HashMap::new(),
+            track_changes: true,
             locks: HashMap::new(),
             launch_context: None,
             depth: 0,
@@ -85,6 +88,12 @@ impl<D: Desktop> ShadowDom<D> {
     /// At depth N, Stable/Ephemeral anchors are stored under `":".repeat(N) + name`.
     pub fn set_depth(&mut self, depth: usize) {
         self.depth = depth;
+    }
+
+    /// Whether resolved anchors keep a snapshot for [`sync`](Self::sync).
+    /// Without it the elements under them are not read.
+    pub fn set_track_changes(&mut self, track: bool) {
+        self.track_changes = track;
     }
 
     /// Get the current subflow depth.
@@ -560,11 +569,17 @@ impl<D: Desktop> ShadowDom<D> {
             );
         }
 
-        // Capture the initial snapshot so the first sync() call has a baseline.
+        // Capture the initial snapshot so the first sync() call has a baseline;
+        // without tracking the anchor alone is enough for the log.
         // Render the trace log from the snapshot — no second COM traversal needed.
-        let snap = SnapNode::capture(&found, SNAP_DEPTH);
+        let depth = if self.track_changes { SNAP_DEPTH } else { 0 };
+        let snap = SnapNode::capture(&found, depth);
         log::debug!("resolved anchor '{key}':\n{}", snap.format_tree(0));
-        self.snapshots.insert(key.to_string(), snap);
+        if self.track_changes {
+            self.snapshots.insert(key.to_string(), snap);
+        } else {
+            self.snapshots.remove(key);
+        }
         // NodeCache::insert also clears found-cache for this scope.
         let id = self.nodes.insert(key.to_string(), found);
         log::debug!("cached node {id} for anchor '{key}'");

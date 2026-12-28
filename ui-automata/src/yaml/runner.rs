@@ -82,7 +82,10 @@ impl WorkflowFile {
         let mouse_move = self.defaults.mouse_move.unwrap_or_default();
         executor.desktop.set_mouse_move(mouse_move);
 
-        let mut state = WorkflowState::new(self.defaults.action_snapshot);
+        let track_changes = self.defaults.action_snapshot;
+        executor.dom.set_track_changes(track_changes);
+
+        let mut state = WorkflowState::new(track_changes);
         state.params = self.params_resolved.clone();
 
         let default_timeout = self
@@ -362,8 +365,9 @@ impl WorkflowFile {
                             }
                         }
                     }
-                    // Restore depth and pointer travel after subflow returns.
+                    // Restore depth, tracking and pointer travel after subflow returns.
                     executor.dom.set_depth(depth);
+                    executor.dom.set_track_changes(track_changes);
                     executor.desktop.set_mouse_move(mouse_move);
                 }
 
