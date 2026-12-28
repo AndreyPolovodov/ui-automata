@@ -138,33 +138,8 @@ mod windows_impl {
     }
 
     fn is_application_frame_host(pid: u32) -> bool {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{
-            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-            QueryFullProcessImageNameW,
-        };
-
-        unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return false;
-            };
-            let mut buf = [0u16; 260];
-            let mut len = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                windows::core::PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            )
-            .is_ok();
-            let _ = CloseHandle(handle);
-            if !ok {
-                return false;
-            }
-            let name = String::from_utf16_lossy(&buf[..len as usize]);
-            name.to_ascii_lowercase()
-                .ends_with("applicationframehost.exe")
-        }
+        crate::get_process_name(pid as i32)
+            .is_ok_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost"))
     }
 
     /// Bring the window matching `process`/`selector`/`pid` to the foreground.
