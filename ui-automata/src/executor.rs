@@ -1,3 +1,4 @@
+use crate::ready_shell::Shells;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,6 +87,15 @@ impl<D: Desktop> Executor<D> {
     /// Anchors listed in `plan.unmount` are always removed after the plan
     /// completes, whether it succeeds or fails (guaranteed cleanup).
     pub fn run(&mut self, plan: &Plan<'_>, state: &mut WorkflowState) -> Result<(), AutomataError> {
+        self.run_with_shells(plan, state, &mut Shells::default())
+    }
+
+    pub(crate) fn run_with_shells(
+        &mut self,
+        plan: &Plan<'_>,
+        state: &mut WorkflowState,
+        shells: &mut Shells,
+    ) -> Result<(), AutomataError> {
         self.log_info(&format!("plan: {}", plan.name));
         let total = plan.steps.len();
         let mut recovery_count: u32 = 0;
@@ -103,6 +113,7 @@ impl<D: Desktop> Executor<D> {
                     plan.default_timeout,
                     &plan.default_retry,
                     state,
+                    shells,
                 )?;
                 match outcome {
                     StepOutcome::Continue => i += 1,
@@ -135,6 +146,7 @@ impl<D: Desktop> Executor<D> {
         default_timeout: Duration,
         default_retry: &RetryPolicy,
         state: &mut WorkflowState,
+        shells: &mut Shells,
     ) -> Result<StepOutcome, AutomataError> {
         let prefix = format!("step {step_num}/{total}");
         let label = format!("{prefix} '{}'", step.intent);
@@ -166,7 +178,7 @@ impl<D: Desktop> Executor<D> {
         loop {
             last_action_error = None; // reset each attempt; prior attempt's error must not bleed into this one
             log::debug!("action: {action_desc}");
-            let action_result = self.exec(&action, state);
+            let action_result = self.exec(&action, state, shells);
             match &action_result {
                 Ok(()) => log::debug!("action → Ok"),
                 Err(e) => {
@@ -270,7 +282,7 @@ impl<D: Desktop> Executor<D> {
                     for action in &actions {
                         let rdesc = action.describe();
                         log::debug!("recovery action: {rdesc}");
-                        if let Err(e) = self.exec(action, state) {
+                        if let Err(e) = self.exec(action, state, shells) {
                             log::debug!("{label}: recovery action → Err: {e}");
                         } else {
                             log::debug!("recovery action → Ok");
@@ -302,7 +314,7 @@ impl<D: Desktop> Executor<D> {
                     );
                     self.log_warn(&msg);
                     return self
-                        .apply_on_failure_policy(step, &label, &expect, timeout, msg, state);
+                        .apply_on_failure_policy(step, &label, &expect, timeout, msg, state, shells);
                 }
                 None => match retry {
                     RetryPolicy::Fixed { count, delay } if attempts < *count => {
@@ -323,7 +335,7 @@ impl<D: Desktop> Executor<D> {
                         };
                         log::debug!("{msg}");
                         return self
-                            .apply_on_failure_policy(step, &label, &expect, timeout, msg, state);
+                            .apply_on_failure_policy(step, &label, &expect, timeout, msg, state, shells);
                     }
                 },
             }
@@ -341,10 +353,11 @@ impl<D: Desktop> Executor<D> {
         timeout: Duration,
         failure_msg: String,
         state: &mut WorkflowState,
+        shells: &mut Shells,
     ) -> Result<StepOutcome, AutomataError> {
         if let Some(fallback) = &step.fallback {
             self.log_info(&format!("{label}: trying fallback action"));
-            if let Err(e) = self.exec(fallback, state) {
+            if let Err(e) = self.exec(fallback, state, shells) {
                 log::debug!("{label}: fallback action → Err: {e}");
             }
             // Re-poll expect with a fresh timeout.
@@ -376,13 +389,19 @@ impl<D: Desktop> Executor<D> {
         }
     }
 
-    fn exec(&mut self, action: &Action, state: &mut WorkflowState) -> Result<(), AutomataError> {
-        action.execute(
+    fn exec(
+        &mut self,
+        action: &Action,
+        state: &mut WorkflowState,
+        shells: &mut Shells,
+    ) -> Result<(), AutomataError> {
+        action.execute_with_shells(
             &mut self.dom,
             &self.desktop,
             &mut state.output,
             &mut state.locals,
             &state.params,
+            Some(shells),
         )
     }
 

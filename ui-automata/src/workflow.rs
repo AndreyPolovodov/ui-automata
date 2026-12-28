@@ -50,6 +50,7 @@ impl<D: Desktop> Workflow<D> {
     /// Run all phases in order, stopping on the first failure.
     pub fn run(&self, executor: &mut Executor<D>) -> Result<(), AutomataError> {
         let mut state = WorkflowState::new(true);
+        let mut shells = crate::ready_shell::Shells::default();
         for phase in &self.phases {
             eprintln!("[workflow] phase: {}", phase.name);
             let plan = Plan {
@@ -61,7 +62,7 @@ impl<D: Desktop> Workflow<D> {
                 default_timeout: phase.default_timeout,
                 default_retry: phase.default_retry.clone(),
             };
-            executor.run(&plan, &mut state)?;
+            executor.run_with_shells(&plan, &mut state, &mut shells)?;
         }
         Ok(())
     }

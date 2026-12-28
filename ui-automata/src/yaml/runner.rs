@@ -57,7 +57,8 @@ impl WorkflowFile {
         on_event: Option<&mut dyn FnMut(PhaseEvent)>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<WorkflowState, AutomataError> {
-        self.run_inner(executor, on_event, cancel, 0)
+        let mut shells = crate::ready_shell::Shells::default();
+        self.run_inner(executor, on_event, cancel, 0, &mut shells)
     }
 
     fn run_inner<D: Desktop>(
@@ -66,6 +67,7 @@ impl WorkflowFile {
         mut on_event: Option<&mut dyn FnMut(PhaseEvent)>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
         depth: usize,
+        shells: &mut crate::ready_shell::Shells,
     ) -> Result<WorkflowState, AutomataError> {
         macro_rules! send {
             ($e:expr) => {
@@ -345,7 +347,7 @@ impl WorkflowFile {
                             let cb = on_event
                                 .as_mut()
                                 .map(|f| &mut **f as &mut dyn FnMut(PhaseEvent));
-                            match child_wf.run_inner(executor, cb, cancel, depth + 1) {
+                            match child_wf.run_inner(executor, cb, cancel, depth + 1, shells) {
                                 Ok(child_state) => {
                                     state.output.merge(child_state.output);
                                     send!(PhaseEvent::PhaseCompleted(sf.name.clone()));
@@ -484,7 +486,7 @@ impl WorkflowFile {
                     }
 
                     send!(PhaseEvent::PhaseStarted(phase.name.clone()));
-                    match executor.run(&plan, &mut state) {
+                    match executor.run_with_shells(&plan, &mut state, shells) {
                         Ok(()) => send!(PhaseEvent::PhaseCompleted(phase.name.clone())),
                         Err(e) => {
                             send!(PhaseEvent::PhaseFailed {

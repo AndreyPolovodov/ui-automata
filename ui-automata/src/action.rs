@@ -397,6 +397,18 @@ impl Action {
         locals: &mut HashMap<String, String>,
         params: &HashMap<String, String>,
     ) -> Result<(), AutomataError> {
+        self.execute_with_shells(dom, desktop, output, locals, params, None)
+    }
+
+    pub(crate) fn execute_with_shells<D: Desktop>(
+        &self,
+        dom: &mut ShadowDom<D>,
+        desktop: &D,
+        output: &mut Output,
+        locals: &mut HashMap<String, String>,
+        params: &HashMap<String, String>,
+        shells: Option<&mut crate::ready_shell::Shells>,
+    ) -> Result<(), AutomataError> {
         match self {
             Action::Click { scope, selector } => {
                 find_required(dom, desktop, scope, selector)?.click()
@@ -574,24 +586,23 @@ impl Action {
             }
 
             Action::Exec { command, args, key } => {
-                use std::process::{Command, Stdio};
-                let mut cmd = Command::new(command);
-                cmd.args(args);
+                use std::process::Command;
                 // Without a console to inherit (pipe mode calls FreeConsole) every child
                 // gets a fresh visible console window; with Windows Terminal as the default
                 // host its window creation/teardown stalls the next UIA desktop walk ~60 s.
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    cmd.creation_flags(CREATE_NO_WINDOW);
-                }
-                if key.is_some() {
-                    cmd.stdout(Stdio::piped());
-                }
-                let child = cmd.spawn().map_err(|e| {
-                    AutomataError::Internal(format!("Exec: failed to spawn '{command}': {e}"))
-                })?;
+                let spawn = |cmd: &mut Command| {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                    }
+                    cmd.spawn()
+                };
+                let child = crate::ready_shell::launch(shells, command, args, key.is_some(), spawn)
+                    .map_err(|e| {
+                        AutomataError::Internal(format!("Exec: failed to spawn '{command}': {e}"))
+                    })?;
                 let result = child
                     .wait_with_output()
                     .map_err(|e| AutomataError::Internal(format!("Exec: wait failed: {e}")))?;
