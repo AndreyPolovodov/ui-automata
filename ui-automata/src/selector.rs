@@ -99,6 +99,11 @@ impl PathStep {
             matches!(p.attr, Attr::AutomationId | Attr::Class) && matches!(p.op, Op::Exact)
         })
     }
+
+    /// How many matches decide the step: with `:nth(n)` nothing after match `n` matters.
+    fn enough(&self) -> usize {
+        self.nth.map_or(usize::MAX, |n| n.saturating_add(1))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,6 +327,7 @@ impl SelectorPath {
                     children
                         .into_iter()
                         .filter(|c| step_matches(step, c))
+                        .take(step.enough())
                         .collect(),
                     step.nth,
                 )
@@ -341,7 +347,7 @@ impl SelectorPath {
                     return collect_first_with_parent(step_parent, step).map(|(el, _)| el);
                 }
                 let mut acc = vec![];
-                let limit = if step.nth.is_none() { Some(1) } else { None };
+                let limit = step.nth.unwrap_or(0).saturating_add(1);
                 collect_descendants(step_parent, step, &mut acc, limit);
                 apply_nth(acc, step.nth).into_iter().next().and_then(|el| {
                     if step.ascend > 0 {
@@ -389,6 +395,7 @@ fn match_steps<E: Element>(origin: &E, steps: &[PathStep]) -> Vec<E> {
                 Ok(children) => children
                     .into_iter()
                     .filter(|c| step_matches(step, c))
+                    .take(step.enough())
                     .collect(),
                 Err(e) => {
                     log::debug!(
@@ -403,7 +410,7 @@ fn match_steps<E: Element>(origin: &E, steps: &[PathStep]) -> Vec<E> {
         Combinator::Descendant => {
             // All descendants (depth-first).
             let mut acc = vec![];
-            collect_descendants(origin, step, &mut acc, None);
+            collect_descendants(origin, step, &mut acc, step.enough());
             acc
         }
     };
@@ -435,9 +442,9 @@ fn collect_descendants<E: Element>(
     parent: &E,
     step: &PathStep,
     acc: &mut Vec<E>,
-    limit: Option<usize>,
+    limit: usize,
 ) {
-    if limit.is_some_and(|l| acc.len() >= l) {
+    if acc.len() >= limit {
         return;
     }
     let children = match parent.children() {
@@ -454,12 +461,12 @@ fn collect_descendants<E: Element>(
     for child in children {
         if step_matches(step, &child) {
             acc.push(child.clone());
-            if limit.is_some_and(|l| acc.len() >= l) {
+            if acc.len() >= limit {
                 return;
             }
         }
         collect_descendants(&child, step, acc, limit);
-        if limit.is_some_and(|l| acc.len() >= l) {
+        if acc.len() >= limit {
             return;
         }
     }
@@ -578,6 +585,7 @@ fn find_first_with_step_parent<E: Element>(
                     children
                         .into_iter()
                         .filter(|c| step_matches(step, c))
+                        .take(step.enough())
                         .collect(),
                     step.nth,
                 )
@@ -592,11 +600,10 @@ fn find_first_with_step_parent<E: Element>(
             }
             Combinator::Descendant => {
                 if step.nth.is_some() {
-                    // :nth requires the full match list; fall back to using the
-                    // origin as an approximate step parent (still far better
+                    // The origin serves as an approximate step parent (still far better
                     // than the anchor root for narrow re-resolution).
                     let mut acc = vec![];
-                    collect_descendants(origin, step, &mut acc, None);
+                    collect_descendants(origin, step, &mut acc, step.enough());
                     apply_nth(acc, step.nth).into_iter().next().and_then(|el| {
                         if step.ascend > 0 {
                             ascend_n(el, step.ascend).map(|a| (a, None))
@@ -629,12 +636,16 @@ fn find_first_with_step_parent<E: Element>(
             }
         }
         Combinator::Child => match origin.children() {
-            Ok(c) => c.into_iter().filter(|c| step_matches(step, c)).collect(),
+            Ok(c) => c
+                .into_iter()
+                .filter(|c| step_matches(step, c))
+                .take(step.enough())
+                .collect(),
             Err(_) => vec![],
         },
         Combinator::Descendant => {
             let mut acc = vec![];
-            collect_descendants(origin, step, &mut acc, None);
+            collect_descendants(origin, step, &mut acc, step.enough());
             acc
         }
     };
