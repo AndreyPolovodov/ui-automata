@@ -53,18 +53,52 @@ fn check_settled_pointer(
     check_window(x, y)
 }
 
-/// Moves the pointer to `target` in `defaults.mouse_move`, checks the window under it again
-/// and returns the mouse for the click. Hover keeps the library defaults: tooltips may need the travel.
-fn mouse_at(target: Point, pid: u32) -> Result<Mouse, UiError> {
+/// Moves the pointer with `move_to` until the point stays where the pointer was sent.
+/// `point` fails while the element has no visible area.
+///
+/// A WPF drop-down list slides out for about 150 ms, and its items already answer:
+/// a press at the point read first would land beside the item.
+fn follow<M>(
+    mut point: impl FnMut() -> Result<Point, UiError>,
+    mut move_to: impl FnMut(Point) -> Result<M, UiError>,
+) -> Result<(M, Point), UiError> {
+    /// The pointer settles for 30 ms after each move, so this is at least 0.6 s.
+    const MOVES: usize = 20;
+    const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(30);
+    /// Hover effects may resize the element by a pixel or two.
+    const TOLERANCE_PX: u32 = 2;
+    let mut first = point();
+    for _ in 1..MOVES {
+        if first.is_ok() {
+            break;
+        }
+        std::thread::sleep(LOOK_AGAIN);
+        first = point();
+    }
+    let mut target = first?;
+    for _ in 0..MOVES {
+        let moved = move_to(target)?;
+        // Once the pointer has moved, a disappearing item may expose another
+        // control under it. Never authorize a click using the previous bounds.
+        let now = point()?;
+        if now.get_x().abs_diff(target.get_x()) <= TOLERANCE_PX
+            && now.get_y().abs_diff(target.get_y()) <= TOLERANCE_PX
+        {
+            return Ok((moved, target));
+        }
+        target = now;
+    }
+    Err(UiError::Platform("the element did not settle before the click".into()))
+}
+
+/// Move without pressing. The caller validates the cursor after the final UIA read.
+fn mouse_at(target: Point) -> Result<Mouse, UiError> {
     /// Lets the application notice the pointer before the press that follows a fast move.
     const SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
     let ms = MOUSE_MOVE_MS.load(std::sync::atomic::Ordering::Relaxed);
     let mouse = Mouse::new().move_time(ms);
     mouse.move_to(target).map_err(map_err)?;
     std::thread::sleep(SETTLE);
-    let actual = Mouse::get_cursor_pos().map_err(map_err)?;
-    check_settled_pointer(target, actual, |x, y| check_click_point(x, y, pid))
-        .map_err(UiError::Platform)?;
     Ok(mouse.auto_move(false))
 }
 
@@ -77,6 +111,34 @@ pub struct UIElement {
 impl UIElement {
     pub(crate) fn new(inner: uiautomation::UIElement) -> Self {
         Self { inner }
+    }
+
+    /// Moves the pointer to the point of the element that `at` picks from its bounds and
+    /// returns the mouse for the click there. A sliding element is followed until it stops.
+    fn mouse_over(
+        &self,
+        at: impl Fn((i32, i32, i32, i32)) -> Point,
+    ) -> Result<(Mouse, Point), UiError> {
+        let pid = self.inner.get_process_id().map_err(map_err)?;
+        let (mouse, target) = follow(
+            || match self.bounds()? {
+                (_, _, w, h) if w <= 0 || h <= 0 => {
+                    Err(UiError::Platform("the element has no visible area".into()))
+                }
+                bounds => Ok(at(bounds)),
+            },
+            |target| {
+                check_click_point(target.get_x(), target.get_y(), pid).map_err(UiError::Platform)?;
+                mouse_at(target)
+            },
+        )?;
+        if !self.is_visible()? {
+            return Err(UiError::Platform("the element disappeared before the click".into()));
+        }
+        let actual = Mouse::get_cursor_pos().map_err(map_err)?;
+        check_settled_pointer(target, actual, |x, y| check_click_point(x, y, pid))
+            .map_err(UiError::Platform)?;
+        Ok((mouse, target))
     }
 
     // ── Properties ───────────────────────────────────────────────────────
@@ -347,34 +409,16 @@ impl ui_automata::Element for UIElement {
     }
 
     fn click(&self) -> Result<(), ui_automata::AutomataError> {
-        let (x, y, w, h) = ui_automata::Element::bounds(self)?;
-        let cx = x + w / 2;
-        let cy = y + h / 2;
-        let pid = self
-            .inner
-            .get_process_id()
-            .map_err(map_err)
-            .map_err(Into::<ui_automata::AutomataError>::into)?;
-        check_click_point(cx, cy, pid).map_err(ui_automata::AutomataError::Platform)?;
-        let target = Point::new(cx, cy);
-        mouse_at(target, pid)?
+        let (mouse, target) = self.mouse_over(|(x, y, w, h)| Point::new(x + w / 2, y + h / 2))?;
+        mouse
             .click(target)
             .map_err(map_err)
             .map_err(Into::into)
     }
 
     fn double_click(&self) -> Result<(), ui_automata::AutomataError> {
-        let (x, y, w, h) = ui_automata::Element::bounds(self)?;
-        let cx = x + w / 2;
-        let cy = y + h / 2;
-        let pid = self
-            .inner
-            .get_process_id()
-            .map_err(map_err)
-            .map_err(Into::<ui_automata::AutomataError>::into)?;
-        check_click_point(cx, cy, pid).map_err(ui_automata::AutomataError::Platform)?;
-        let target = Point::new(cx, cy);
-        mouse_at(target, pid)?
+        let (mouse, target) = self.mouse_over(|(x, y, w, h)| Point::new(x + w / 2, y + h / 2))?;
+        mouse
             .double_click(target)
             .map_err(map_err)
             .map_err(Into::into)
@@ -395,33 +439,25 @@ impl ui_automata::Element for UIElement {
         y_pct: f64,
         kind: ui_automata::ClickType,
     ) -> Result<(), ui_automata::AutomataError> {
-        let (x, y, w, h) = ui_automata::Element::bounds(self)?;
-        let px = (x as f64 + w as f64 * x_pct / 100.0) as i32;
-        let py = (y as f64 + h as f64 * y_pct / 100.0) as i32;
-        let pid = self
-            .inner
-            .get_process_id()
-            .map_err(map_err)
-            .map_err(Into::<ui_automata::AutomataError>::into)?;
-        check_click_point(px, py, pid).map_err(ui_automata::AutomataError::Platform)?;
-        if matches!(
-            kind,
-            ui_automata::ClickType::Triple | ui_automata::ClickType::Middle
-        ) {
-            let ct = match kind {
-                ui_automata::ClickType::Triple => crate::ClickType::Triple,
-                ui_automata::ClickType::Middle => crate::ClickType::Middle,
-                _ => unreachable!(),
-            };
-            return crate::mouse_click(px, py, ct).map_err(ui_automata::AutomataError::Platform);
-        }
-        let target = Point::new(px, py);
-        let mouse = mouse_at(target, pid)?;
+        let at = |(x, y, w, h): (i32, i32, i32, i32)| {
+            Point::new(
+                (x as f64 + w as f64 * x_pct / 100.0) as i32,
+                (y as f64 + h as f64 * y_pct / 100.0) as i32,
+            )
+        };
+        let (mouse, target) = self.mouse_over(at)?;
         match kind {
             ui_automata::ClickType::Left => mouse.click(target),
             ui_automata::ClickType::Double => mouse.double_click(target),
             ui_automata::ClickType::Right => mouse.right_click(target),
-            ui_automata::ClickType::Triple | ui_automata::ClickType::Middle => unreachable!(),
+            ui_automata::ClickType::Triple => {
+                crate::input::click_here(crate::ClickType::Triple);
+                Ok(())
+            }
+            ui_automata::ClickType::Middle => {
+                crate::input::click_here(crate::ClickType::Middle);
+                Ok(())
+            }
         }
         .map_err(map_err)
         .map_err(Into::into)
