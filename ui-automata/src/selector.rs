@@ -68,7 +68,7 @@
 /// # Mid-selector: find Performance's parent, then select its 9th child.
 /// >> [role=button][name=Performance]:parent > *:nth(9)
 /// ```
-use crate::{AutomataError, Element};
+use crate::{AutomataError, Element, SearchAttr, SearchPart};
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -103,6 +103,22 @@ impl PathStep {
     /// How many matches decide the step: with `:nth(n)` nothing after match `n` matters.
     fn enough(&self) -> usize {
         self.nth.map_or(usize::MAX, |n| n.saturating_add(1))
+    }
+
+    /// The predicates in the form for [`Element::search`].
+    fn search_parts(&self) -> Vec<SearchPart<'_>> {
+        let parts = self.predicates.iter().filter_map(|Predicate { attr, op, values }| {
+            let attr = match attr {
+                Attr::Role => SearchAttr::Role,
+                Attr::Name | Attr::Title => SearchAttr::Name,
+                Attr::AutomationId => SearchAttr::AutomationId,
+                Attr::Class => SearchAttr::Class,
+                Attr::Help => SearchAttr::Help,
+                Attr::Url => return None,
+            };
+            Some(SearchPart { attr, values, exact: *op == Op::Exact })
+        });
+        parts.collect()
     }
 }
 
@@ -272,7 +288,7 @@ impl SelectorPath {
                 if found.is_some() {
                     return (found, Some(parent));
                 }
-                walk.searched = Some(container);
+                walk.searched.push(container);
             }
         }
         let found = find_first_via_descendants(root, step, rest, &mut walk);
@@ -344,7 +360,9 @@ impl SelectorPath {
             Combinator::Descendant => {
                 // Preserve DFS order even if a direct child has the requested id.
                 if step.nth.is_none() && step.ascend == 0 {
-                    return collect_first_with_parent(step_parent, step).map(|(el, _)| el);
+                    // We already have the parent. Avoid resolving it again through UIA.
+                    return search_candidates(step_parent, step, |el, _| Some(el))
+                        .unwrap_or_else(|| walk_first_with_parent(step_parent, step).map(|p| p.0));
                 }
                 let mut acc = vec![];
                 let limit = step.nth.unwrap_or(0).saturating_add(1);
@@ -472,11 +490,46 @@ fn collect_descendants<E: Element>(
     }
 }
 
-/// Walk the subtree rooted at `parent` DFS-style to find the **first**
-/// element matching `step`.  Returns both the match and its immediate DFS
-/// parent (the element whose `children()` yielded the match) so callers can
-/// store the parent for narrow stale-re-resolution.
+/// Try the first platform candidate, then all candidates in DFS order if the
+/// platform predicate was too broad or the remaining path did not match.
+/// Only an unavailable platform search (outer None) calls for a manual walk.
+fn search_candidates<E: Element, T>(
+    origin: &E,
+    step: &PathStep,
+    mut accept: impl FnMut(E, bool) -> Option<T>,
+) -> Option<Option<T>> {
+    let parts = step.search_parts();
+    for all in [false, true] {
+        let candidates = origin.search(&parts, all)?;
+        if candidates.is_empty() {
+            break;
+        }
+        for el in candidates {
+            if step_matches(step, &el) {
+                if let Some(found) = accept(el, all) {
+                    return Some(Some(found));
+                }
+            }
+        }
+    }
+    Some(None)
+}
+
+/// Find the **first** element matching `step` under `parent`, in DFS order.
+/// Returns both the match and its immediate DFS parent (the element whose
+/// `children()` yields the match) so callers can store the parent for narrow
+/// stale-re-resolution.
 fn collect_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<(E, E)> {
+    match search_candidates(parent, step, |el, _| Some(el)) {
+        Some(found) => found.map(|el| {
+            let above = el.tree_parent().unwrap_or_else(|| parent.clone());
+            (el, above)
+        }),
+        None => walk_first_with_parent(parent, step),
+    }
+}
+
+fn walk_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<(E, E)> {
     let children = match parent.children() {
         Ok(c) => c,
         Err(_) => return None,
@@ -485,7 +538,7 @@ fn collect_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<
         if step_matches(step, &child) {
             return Some((child, parent.clone()));
         }
-        if let Some(found) = collect_first_with_parent(&child, step) {
+        if let Some(found) = walk_first_with_parent(&child, step) {
             return Some(found);
         }
     }
@@ -496,13 +549,18 @@ fn collect_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<
 /// lifted by `step.ascend` levels, lifted. A match too close to the top is skipped,
 /// as `find_all` skips it.
 fn first_ascended_descendant<E: Element>(parent: &E, step: &PathStep) -> Option<E> {
+    search_candidates(parent, step, |el, _| ascend_n(el, step.ascend))
+        .unwrap_or_else(|| walk_first_ascended(parent, step))
+}
+
+fn walk_first_ascended<E: Element>(parent: &E, step: &PathStep) -> Option<E> {
     for child in parent.children().ok()? {
         if step_matches(step, &child) {
             if let Some(lifted) = ascend_n(child.clone(), step.ascend) {
                 return Some(lifted);
             }
         }
-        if let Some(lifted) = first_ascended_descendant(&child, step) {
+        if let Some(lifted) = walk_first_ascended(&child, step) {
             return Some(lifted);
         }
     }
@@ -511,8 +569,9 @@ fn first_ascended_descendant<E: Element>(parent: &E, step: &PathStep) -> Option<
 
 /// What a walk over containers knows and learns.
 struct ContainerWalk<E> {
-    /// Container already searched without success; it is not searched again.
-    searched: Option<E>,
+    /// The remembered container and the first platform candidate can be distinct.
+    /// Neither needs another search when we enumerate the full list.
+    searched: Vec<E>,
     /// Parent of the first container met.
     first_parent: Option<E>,
 }
@@ -520,16 +579,48 @@ struct ContainerWalk<E> {
 impl<E> Default for ContainerWalk<E> {
     fn default() -> Self {
         ContainerWalk {
-            searched: None,
+            searched: Vec::new(),
             first_parent: None,
         }
     }
 }
 
-/// Try every descendant of `parent` matching `step`, in DFS pre-order, as the
-/// origin for `rest`, and return the first complete match. The walk stops
-/// there: the rest of the subtree is never read.
+/// Try matching containers in DFS order until the rest of the path succeeds.
 fn find_first_via_descendants<E: Element>(
+    parent: &E,
+    step: &PathStep,
+    rest: &[PathStep],
+    walk: &mut ContainerWalk<E>,
+) -> Option<(E, Option<E>)> {
+    search_candidates(parent, step, |container, all| {
+        if walk.first_parent.is_none() {
+            walk.first_parent = container.tree_parent();
+        }
+        try_container(&container, step, rest, walk, !all)
+    })
+    .unwrap_or_else(|| walk_via_descendants(parent, step, rest, walk))
+}
+
+/// Resolve `rest` in a container that matches `step`, unless it has already been searched.
+fn try_container<E: Element>(
+    container: &E,
+    step: &PathStep,
+    rest: &[PathStep],
+    walk: &mut ContainerWalk<E>,
+    remember: bool,
+) -> Option<(E, Option<E>)> {
+    if walk.searched.iter().any(|s| s.is_same(container)) {
+        return None;
+    }
+    let found = ascend_n(container.clone(), step.ascend)
+        .and_then(|origin| find_first_with_step_parent(&origin, rest));
+    if remember && found.is_none() {
+        walk.searched.push(container.clone());
+    }
+    found
+}
+
+fn walk_via_descendants<E: Element>(
     parent: &E,
     step: &PathStep,
     rest: &[PathStep],
@@ -540,15 +631,12 @@ fn find_first_via_descendants<E: Element>(
             if walk.first_parent.is_none() {
                 walk.first_parent = Some(parent.clone());
             }
-            if !walk.searched.as_ref().is_some_and(|s| s.is_same(&child)) {
-                let found = ascend_n(child.clone(), step.ascend)
-                    .and_then(|origin| find_first_with_step_parent(&origin, rest));
-                if found.is_some() {
-                    return found;
-                }
+            let found = try_container(&child, step, rest, walk, false);
+            if found.is_some() {
+                return found;
             }
         }
-        let found = find_first_via_descendants(&child, step, rest, walk);
+        let found = walk_via_descendants(&child, step, rest, walk);
         if found.is_some() {
             return found;
         }

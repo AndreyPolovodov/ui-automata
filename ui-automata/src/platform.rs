@@ -107,6 +107,23 @@ pub enum ClickType {
     Middle,
 }
 
+/// What to look for in [`Element::search`]: a property with any of the values.
+pub struct SearchPart<'a> {
+    pub attr: SearchAttr,
+    pub values: &'a [String],
+    /// Otherwise the property only contains the value, in any letter case.
+    pub exact: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchAttr {
+    Role,
+    Name,
+    AutomationId,
+    Class,
+    Help,
+}
+
 /// A UI element handle. Implementations wrap platform-specific COM/UIA objects.
 ///
 /// All property methods return `None` / empty on a stale handle; interaction
@@ -170,6 +187,20 @@ pub trait Element: Clone + 'static {
 
     /// Navigate to this element's parent. Returns `None` at the root or on error.
     fn parent(&self) -> Option<Self> {
+        None
+    }
+
+    /// Parent in the tree that `children()` walks. `None` at the root or on error.
+    fn tree_parent(&self) -> Option<Self> {
+        self.parent()
+    }
+
+    /// Descendants that fit all `parts`, depth-first: every one, or just the first.
+    ///
+    /// The platform finds them in one request, while a walk asks about each element. It may
+    /// ignore a part it cannot look for, so compare the result with the whole selector step.
+    /// `None` when the platform cannot search this way.
+    fn search(&self, _parts: &[SearchPart], _all: bool) -> Option<Vec<Self>> {
         None
     }
 
