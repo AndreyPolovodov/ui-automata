@@ -5,8 +5,8 @@ pub use windows_impl::*;
 mod windows_impl {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow,
-        ShowWindow, WindowFromPoint,
+        GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
+        SetForegroundWindow, ShowWindow, WindowFromPoint,
     };
 
     /// Bring `hwnd` to the foreground. Only restores (un-minimizes) the window if it
@@ -107,6 +107,14 @@ mod windows_impl {
             }
         }
         Ok(())
+    }
+
+    /// Whether the topmost window at `(x, y)` is the one that holds `hwnd`, not a dialog above it.
+    pub fn is_window_at(x: i32, y: i32, hwnd: u64) -> bool {
+        unsafe {
+            let own = GetAncestor(HWND(hwnd as *mut _), GA_ROOT);
+            GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == own
+        }
     }
 
     /// Verify that the foreground window belongs to `expected_pid`.

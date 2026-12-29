@@ -3,6 +3,7 @@
 
 use super::{
     Locator, Selector, UiError, check_click_point, check_keyboard_target, force_foreground,
+    is_window_at,
 };
 use uiautomation::UIAutomation;
 use uiautomation::inputs::{Keyboard, Mouse};
@@ -73,18 +74,27 @@ fn mouse_at(target: Point, pid: u32) -> Result<Mouse, UiError> {
 ///
 /// A WPF drop-down list slides out for about 150 ms, and its items already answer:
 /// a press at the point read first would land beside the item.
+///
+/// A busy program may report an item of a list that is not on the screen yet: the press would go
+/// to the window below. `covered_by` names what is at the point instead of the element. Some
+/// items never answer for their own point, so the wait is limited and the press follows.
 fn follow<M>(
     mut point: impl FnMut() -> Result<Option<Point>, UiError>,
     mut move_to: impl FnMut(Point) -> Result<M, UiError>,
+    mut covered_by: impl FnMut(Point) -> Option<String>,
 ) -> Result<(M, Point), UiError> {
     /// The pointer settles for 30 ms after each move, so this is at least 0.6 s.
     const ATTEMPTS: usize = 20;
-    const NO_AREA_PAUSE: std::time::Duration = std::time::Duration::from_millis(30);
+    /// With the pointer settling and the pause, at least 2 s.
+    const COVERED_LOOKS: usize = 34;
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(30);
     /// Hover effects may resize the element by a pixel or two.
     const TOLERANCE_PX: u32 = 2;
-    for _ in 0..ATTEMPTS {
+    let (mut attempts, mut looks) = (0, 0);
+    while attempts < ATTEMPTS {
         let Some(target) = point()? else {
-            std::thread::sleep(NO_AREA_PAUSE);
+            attempts += 1;
+            std::thread::sleep(PAUSE);
             continue;
         };
         let moved = move_to(target)?;
@@ -92,9 +102,22 @@ fn follow<M>(
             now.get_x().abs_diff(target.get_x()) <= TOLERANCE_PX
                 && now.get_y().abs_diff(target.get_y()) <= TOLERANCE_PX
         });
-        if stays {
+        if !stays {
+            attempts += 1;
+            continue;
+        }
+        let Some(other) = covered_by(target) else {
+            if looks > 0 {
+                log::debug!("click: the element came under the pointer after {looks} looks");
+            }
+            return Ok((moved, target));
+        };
+        looks += 1;
+        if looks == COVERED_LOOKS {
+            log::debug!("click: pressing although {other} is under the pointer");
             return Ok((moved, target));
         }
+        std::thread::sleep(PAUSE);
     }
     Err(UiError::Platform(
         "the element has no visible area or keeps moving — refusing click".into(),
@@ -129,7 +152,41 @@ impl UIElement {
                     .map_err(UiError::Platform)?;
                 mouse_at(target, pid)
             },
+            |target| self.covered_by(target),
         )
+    }
+
+    /// What is at `point` instead of this element.
+    ///
+    /// An item of a list or a menu has to be there itself: the window of its list may be not on
+    /// the screen yet. For the rest the window is enough: UIA may name a transparent neighbour
+    /// that lets the press through, such as a layer over a WPF button.
+    fn covered_by(&self, point: Point) -> Option<String> {
+        use ui_automata::Element;
+        if !matches!(Element::role(self).as_str(), "list item" | "menu item") {
+            let mut own = Some(self.clone());
+            while let Some(el) = own {
+                if let Some(hwnd) = Element::hwnd(&el).filter(|&hwnd| hwnd != 0) {
+                    let here = is_window_at(point.get_x(), point.get_y(), hwnd);
+                    return (!here).then(|| "another window".into());
+                }
+                own = Element::parent(&el);
+            }
+            return None;
+        }
+        let found = UIAutomation::new_direct().and_then(|auto| auto.element_from_point(point));
+        let top = match found {
+            Ok(el) => UIElement::new(el),
+            Err(e) => return Some(format!("unknown ({e})")),
+        };
+        let mut next = Some(top.clone());
+        while let Some(el) = next {
+            if el.is_same(self) {
+                return None;
+            }
+            next = Element::parent(&el);
+        }
+        Some(format!("{} '{}'", Element::role(&top), top.name().unwrap_or_default()))
     }
 
     // ── Properties ───────────────────────────────────────────────────────
@@ -397,6 +454,13 @@ impl ui_automata::Element for UIElement {
         let auto = UIAutomation::new_direct().ok()?;
         let walker = auto.get_raw_view_walker().ok()?;
         walker.get_parent(&self.inner).ok().map(UIElement::new)
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        match (self.inner.get_runtime_id(), other.inner.get_runtime_id()) {
+            (Ok(a), Ok(b)) => !a.is_empty() && a == b,
+            _ => false,
+        }
     }
 
     fn click(&self) -> Result<(), ui_automata::AutomataError> {
@@ -904,6 +968,7 @@ mod tests {
                 moves.push(target.get_y());
                 Ok(())
             },
+            |_| None,
         );
         (found.map(|(_, target)| target.get_y()), moves)
     }
@@ -933,6 +998,31 @@ mod tests {
         assert!(follow_ys(&[None]).0.is_err());
     }
 
+    /// Follows an element at rest that is covered for the first `covered` looks.
+    fn looks_until_press(covered: usize) -> usize {
+        let mut looks = 0;
+        let found = follow(
+            || Ok(Some(Point::new(0, 0))),
+            |_| Ok(()),
+            |_| {
+                looks += 1;
+                (looks <= covered).then(|| "dialog".to_string())
+            },
+        );
+        assert!(found.is_ok());
+        looks
+    }
+
+    #[test]
+    fn covered_element_is_pressed_once_uncovered() {
+        assert_eq!(looks_until_press(3), 4);
+    }
+
+    #[test]
+    fn element_that_never_answers_for_its_point_is_still_pressed() {
+        assert_eq!(looks_until_press(usize::MAX), 34);
+    }
+
     #[test]
     fn element_gone_after_the_move_is_not_pressed() {
         let mut reads = 0;
@@ -942,6 +1032,7 @@ mod tests {
                 if reads == 1 { Ok(Some(Point::new(0, 0))) } else { Err(UiError::Platform("gone".into())) }
             },
             |_| Ok(()),
+            |_| None,
         );
         assert!(found.is_err());
         assert_eq!(reads, 2);
