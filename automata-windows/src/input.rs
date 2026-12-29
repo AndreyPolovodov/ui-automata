@@ -59,6 +59,12 @@ mod windows_impl {
     /// Move the cursor to `(x, y)` and send a click.
     pub fn mouse_click(x: i32, y: i32, button: ClickType) -> Result<(), String> {
         mouse_move(x, y)?;
+        click_here(button);
+        Ok(())
+    }
+
+    /// Send a click at the current cursor position.
+    pub(crate) fn click_here(button: ClickType) {
         match button {
             ClickType::Left => {
                 send_mouse_events(&[mi(MOUSEEVENTF_LEFTDOWN), mi(MOUSEEVENTF_LEFTUP)]);
@@ -88,7 +94,6 @@ mod windows_impl {
                 send_mouse_events(&[mi(MOUSEEVENTF_MIDDLEDOWN), mi(MOUSEEVENTF_MIDDLEUP)]);
             }
         }
-        Ok(())
     }
 
     /// Move the mouse to `(x, y)` then scroll the wheel.
