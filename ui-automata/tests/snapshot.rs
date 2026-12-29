@@ -285,3 +285,18 @@ fn changes_not_repeated_on_next_sync() {
     let second = dom.sync_changes("win", &desktop);
     assert!(second.is_empty(), "changes should not repeat: {second:#?}");
 }
+
+/// Without change tracking a resolved anchor is not read for a baseline.
+#[test]
+fn anchor_children_are_read_only_when_changes_are_tracked() {
+    for track in [false, true] {
+        let window = MockElement::parent("Window", "App", vec![MockElement::leaf("Button", "OK")]);
+        let desktop = MockDesktop::new(vec![window]);
+        let mut dom = ShadowDom::new();
+        dom.set_track_changes(track);
+        let before = MockElement::children_reads();
+        dom.mount(vec![AnchorDef::root("w", sel("Window[name=App]"))], &desktop).unwrap();
+        dom.get("w", &desktop).unwrap();
+        assert_eq!(MockElement::children_reads() > before, track, "track={track}");
+    }
+}
