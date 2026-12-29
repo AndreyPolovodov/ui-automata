@@ -397,3 +397,43 @@ phases:
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(val.as_deref(), Some("second_value"));
 }
+
+/// The search of the platform misses a button that a walk finds: both an action that needs the
+/// element and Extract, which may find nothing, fail and tell about the miss.
+#[test]
+fn missed_element_fails_the_action() {
+    for action in ["type: Invoke", "type: Extract\n          key: text"] {
+        let yaml = format!(
+            r#"
+name: test
+anchors:
+  app:
+    type: Root
+    selector: "[name=App]"
+phases:
+  - name: main
+    mount: [app]
+    steps:
+      - intent: use the button
+        action:
+          {action}
+          scope: app
+          selector: ">> [role=button][name=OK]"
+        expect:
+          type: ElementFound
+          scope: app
+          selector: ">> [role=button][name=Done]"
+        timeout: 50ms
+"#
+        );
+        let desktop = ui_automata::mock::mock_desktop_from_yaml(
+            "role: window\nname: App\nchildren:\n  - role: button\n    name: OK\n",
+        );
+        let (result, _) = ui_automata::mock::MockElement::with_missing_search(|| {
+            run_extract(&yaml, desktop, "text")
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("walking the tree finds it"), "{action}: {error}");
+        assert!(error.contains("still does not find it"), "{action}: {error}");
+    }
+}

@@ -5,13 +5,19 @@ use super::{
     Locator, Selector, UiError, check_click_point, check_keyboard_target, force_foreground,
     is_window_at,
 };
+use ui_automata::{SearchAttr, SearchPart};
 use uiautomation::UIAutomation;
+use uiautomation::core::UICondition;
 use uiautomation::inputs::{Keyboard, Mouse};
 use uiautomation::patterns::{
     UIExpandCollapsePattern, UIInvokePattern, UIItemContainerPattern, UISelectionItemPattern,
     UISelectionPattern, UITogglePattern, UIValuePattern, UIWindowPattern,
 };
-use uiautomation::types::{Point, ToggleState, TreeScope, WindowVisualState};
+use uiautomation::types::{
+    ControlType, Point, PropertyConditionFlags, ToggleState, TreeScope, UIProperty,
+    WindowVisualState,
+};
+use uiautomation::variants::Variant;
 
 fn map_err(e: impl std::fmt::Display) -> UiError {
     UiError::Platform(e.to_string())
@@ -124,6 +130,88 @@ fn follow<M>(
     ))
 }
 
+/// Role of the elements of a control type. A window that is a dialog has its own: `dialog`.
+fn role_of(ct: ControlType) -> String {
+    let role = match ct {
+        ControlType::AppBar => "app bar",
+        ControlType::Button => "button",
+        ControlType::Calendar => "calendar",
+        ControlType::CheckBox => "check box",
+        ControlType::ComboBox => "combo box",
+        ControlType::Custom => "custom",
+        ControlType::DataGrid => "data grid",
+        ControlType::DataItem => "data item",
+        ControlType::Document => "document",
+        ControlType::Edit => "edit",
+        ControlType::Group => "group",
+        ControlType::Header => "header",
+        ControlType::HeaderItem => "header item",
+        ControlType::Hyperlink => "hyperlink",
+        ControlType::Image => "image",
+        ControlType::List => "list",
+        ControlType::ListItem => "list item",
+        ControlType::Menu => "menu",
+        ControlType::MenuBar => "menu bar",
+        ControlType::MenuItem => "menu item",
+        ControlType::Pane => "pane",
+        ControlType::ProgressBar => "progress bar",
+        ControlType::RadioButton => "radio button",
+        ControlType::ScrollBar => "scroll bar",
+        ControlType::SemanticZoom => "semantic zoom",
+        ControlType::Separator => "separator",
+        ControlType::Slider => "slider",
+        ControlType::Spinner => "spinner",
+        ControlType::SplitButton => "split button",
+        ControlType::StatusBar => "status bar",
+        ControlType::Tab => "tab",
+        ControlType::TabItem => "tab item",
+        ControlType::Table => "table",
+        ControlType::Text => "text",
+        ControlType::Thumb => "thumb",
+        ControlType::TitleBar => "title bar",
+        ControlType::ToolBar => "tool bar",
+        ControlType::ToolTip => "tool tip",
+        ControlType::Tree => "tree",
+        ControlType::TreeItem => "tree item",
+        ControlType::Window => "window",
+    };
+    role.into()
+}
+
+/// Condition for the platform search. Leaves out what it cannot express;
+/// `None` when nothing remains.
+fn search_condition(auto: &UIAutomation, parts: &[SearchPart]) -> Option<UICondition> {
+    let any_of = |part: &SearchPart| {
+        let values = part.values.iter().map(|value| {
+            let (property, value) = match part.attr {
+                SearchAttr::Role if part.exact => (UIProperty::ControlType, control_type(value)?),
+                SearchAttr::Role => return None,
+                _ if value.is_empty() => return None,
+                SearchAttr::Name => (UIProperty::Name, Variant::from(value.as_str())),
+                SearchAttr::AutomationId => {
+                    (UIProperty::AutomationId, Variant::from(value.as_str()))
+                }
+                SearchAttr::Class => (UIProperty::ClassName, Variant::from(value.as_str())),
+                SearchAttr::Help => (UIProperty::HelpText, Variant::from(value.as_str())),
+            };
+            let flags = (!part.exact).then_some(PropertyConditionFlags::All);
+            auto.create_property_condition(property, value, flags).ok()
+        });
+        let values: Option<Vec<_>> = values.collect();
+        values?.into_iter().map(Some).reduce(|a, b| auto.create_or_condition(a?, b?).ok())?
+    };
+    let all = parts.iter().filter_map(any_of).map(Some);
+    all.reduce(|a, b| auto.create_and_condition(a?, b?).ok())?
+}
+
+/// Control type with this role: the value for a condition.
+fn control_type(role: &str) -> Option<Variant> {
+    let role = if role == "dialog" { "window" } else { role };
+    (ControlType::Button as i32..=ControlType::AppBar as i32)
+        .find(|&id| ControlType::try_from(id).is_ok_and(|ct| role_of(ct) == role))
+        .map(Variant::from)
+}
+
 /// Wraps a `uiautomation::UIElement` with a convenient automation API.
 #[derive(Clone)]
 pub struct UIElement {
@@ -201,55 +289,10 @@ impl UIElement {
 
     /// English role string (e.g. "button", "pane", "tool bar").
     pub fn role(&self) -> String {
-        use uiautomation::types::ControlType;
         match self.inner.get_control_type() {
-            Ok(ControlType::AppBar)      => "app bar".into(),
-            Ok(ControlType::Button)      => "button".into(),
-            Ok(ControlType::Calendar)    => "calendar".into(),
-            Ok(ControlType::CheckBox)    => "check box".into(),
-            Ok(ControlType::ComboBox)    => "combo box".into(),
-            Ok(ControlType::Custom)      => "custom".into(),
-            Ok(ControlType::DataGrid)    => "data grid".into(),
-            Ok(ControlType::DataItem)    => "data item".into(),
-            Ok(ControlType::Document)    => "document".into(),
-            Ok(ControlType::Edit)        => "edit".into(),
-            Ok(ControlType::Group)       => "group".into(),
-            Ok(ControlType::Header)      => "header".into(),
-            Ok(ControlType::HeaderItem)  => "header item".into(),
-            Ok(ControlType::Hyperlink)   => "hyperlink".into(),
-            Ok(ControlType::Image)       => "image".into(),
-            Ok(ControlType::List)        => "list".into(),
-            Ok(ControlType::ListItem)    => "list item".into(),
-            Ok(ControlType::Menu)        => "menu".into(),
-            Ok(ControlType::MenuBar)     => "menu bar".into(),
-            Ok(ControlType::MenuItem)    => "menu item".into(),
-            Ok(ControlType::Pane)        => "pane".into(),
-            Ok(ControlType::ProgressBar) => "progress bar".into(),
-            Ok(ControlType::RadioButton) => "radio button".into(),
-            Ok(ControlType::ScrollBar)   => "scroll bar".into(),
-            Ok(ControlType::SemanticZoom)=> "semantic zoom".into(),
-            Ok(ControlType::Separator)   => "separator".into(),
-            Ok(ControlType::Slider)      => "slider".into(),
-            Ok(ControlType::Spinner)     => "spinner".into(),
-            Ok(ControlType::SplitButton) => "split button".into(),
-            Ok(ControlType::StatusBar)   => "status bar".into(),
-            Ok(ControlType::Tab)         => "tab".into(),
-            Ok(ControlType::TabItem)     => "tab item".into(),
-            Ok(ControlType::Table)       => "table".into(),
-            Ok(ControlType::Text)        => "text".into(),
-            Ok(ControlType::Thumb)       => "thumb".into(),
-            Ok(ControlType::TitleBar)    => "title bar".into(),
-            Ok(ControlType::ToolBar)     => "tool bar".into(),
-            Ok(ControlType::ToolTip)     => "tool tip".into(),
-            Ok(ControlType::Tree)        => "tree".into(),
-            Ok(ControlType::TreeItem)    => "tree item".into(),
-            Ok(ControlType::Window) => {
-                if self.inner.is_dialog().unwrap_or(false) { "dialog".into() } else { "window".into() }
-            }
-            _ => match self.inner.get_control_type() {
-                Ok(ct) => format!("{ct:?}").to_lowercase(),
-                Err(_) => String::new(),
-            },
+            Ok(ControlType::Window) if self.inner.is_dialog().unwrap_or(false) => "dialog".into(),
+            Ok(ct) => role_of(ct),
+            Err(_) => String::new(),
         }
     }
 
@@ -460,6 +503,37 @@ impl ui_automata::Element for UIElement {
         match (self.inner.get_runtime_id(), other.inner.get_runtime_id()) {
             (Ok(a), Ok(b)) => !a.is_empty() && a == b,
             _ => false,
+        }
+    }
+
+    fn tree_parent(&self) -> Option<Self> {
+        let auto = UIAutomation::new_direct().ok()?;
+        let walker = auto.get_control_view_walker().ok()?;
+        walker.get_parent(&self.inner).ok().map(UIElement::new)
+    }
+
+    fn search(&self, parts: &[SearchPart], all: bool) -> Option<Vec<Self>> {
+        /// Code of the error that stands for an empty result.
+        const NOTHING_FOUND: i32 = 0;
+        // :parent can lead to an element outside the Control View. tree_parent() skips it,
+        // so the parent of a match could lie outside the scope: walk the children instead.
+        if !self.inner.is_control_element().ok()? {
+            return None;
+        }
+        let auto = UIAutomation::new_direct().ok()?;
+        let cond = search_condition(&auto, parts)?;
+        let found = if all {
+            self.inner.find_all(TreeScope::Descendants, &cond)
+        } else {
+            self.inner.find_first(TreeScope::Descendants, &cond).map(|el| vec![el])
+        };
+        match found {
+            Ok(found) => Some(found.into_iter().map(UIElement::new).collect()),
+            Err(e) if e.code() == NOTHING_FOUND => Some(vec![]),
+            Err(e) => {
+                log::debug!("search: UIA failed, walking the tree: {e}");
+                None
+            }
         }
     }
 

@@ -550,7 +550,7 @@ impl Action {
                     let root = dom.get(scope, desktop)?.clone();
                     selector.find_all(&root)
                 } else {
-                    dom.find_descendant(scope, selector, desktop)?
+                    find_for_action(dom, desktop, scope, selector)?
                         .into_iter()
                         .collect()
                 };
@@ -849,19 +849,47 @@ fn find_required<D: Desktop>(
             "element not found: selector '{selector}' across all desktop windows"
         )));
     }
-    match dom.find_descendant(scope, selector, desktop)? {
-        Some(el) => Ok(el),
-        None => {
-            let tree = dom
-                .get(scope, desktop)
-                .ok()
-                .map(|root| dump_tree(root, 3))
-                .unwrap_or_default();
-            Err(AutomataError::Internal(format!(
-                "element not found: selector '{selector}' under scope '{scope}'\n{tree}"
-            )))
-        }
+    find_for_action(dom, desktop, scope, selector)?.ok_or_else(|| {
+        let tree = scope_tree(dom, desktop, scope);
+        AutomataError::Internal(format!(
+            "element not found: selector '{selector}' under scope '{scope}', walking the tree \
+             did not find it either\n{tree}"
+        ))
+    })
+}
+
+fn scope_tree<D: Desktop>(dom: &mut ShadowDom<D>, desktop: &D, scope: &str) -> String {
+    dom.get(scope, desktop).ok().map(|root| dump_tree(root, 3)).unwrap_or_default()
+}
+
+/// Finds the element an action needs. Conditions poll, so a wrong "not found" passes there
+/// unseen; an action looks once. The search was seen to miss an element that was in the tree,
+/// for a reason not known yet: fail with what is needed to find it out, do not hide the miss.
+fn find_for_action<D: Desktop>(
+    dom: &mut ShadowDom<D>,
+    desktop: &D,
+    scope: &str,
+    selector: &SelectorPath,
+) -> Result<Option<D::Elem>, AutomataError> {
+    let found = dom.find_descendant(scope, selector, desktop)?;
+    if found.is_some() {
+        return Ok(found);
     }
+    let Ok(root) = dom.get(scope, desktop).cloned() else {
+        return Ok(None);
+    };
+    if selector.walk_one(&root).is_none() {
+        return Ok(None);
+    }
+    let again = match selector.find_one(&root) {
+        Some(_) => "finds it now, so it may have appeared in between",
+        None => "still does not find it",
+    };
+    let tree = scope_tree(dom, desktop, scope);
+    Err(AutomataError::Internal(format!(
+        "element not found by the search, but walking the tree finds it: selector '{selector}' \
+         under scope '{scope}'; the search {again}\n{tree}"
+    )))
 }
 
 fn click_in_foreground<D: Desktop>(

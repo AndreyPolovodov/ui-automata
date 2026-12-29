@@ -418,6 +418,78 @@ fn nth_stops_at_its_match() {
     assert_eq!(MockElement::children_reads() - before, 4);
 }
 
+/// The platform search finds the same element with the same step parent as the walk.
+#[test]
+fn search_agrees_with_walk() {
+    let button = |name: &str| MockElement::leaf("Button", name);
+    let pane = |name: &str, children| MockElement::parent("Pane", name, children);
+    let inner = pane("Inner", vec![button("Open file"), button("Open")]);
+    let root = MockElement::parent(
+        "Window",
+        "App",
+        vec![
+            button("Top"),
+            pane("Empty", vec![]),
+            pane("Outer", vec![button("Save").with_automation_id("save"), inner]),
+            pane("Last", vec![button("Open"), button("Save")]),
+        ],
+    );
+    let selectors = [
+        ">> Button",
+        ">> Button[name=Open]",
+        ">> Button[name=Save|Open]",
+        ">> Button[id=save]",
+        ">> [name~=file]",
+        ">> Button[name^=open]",
+        ">> *",
+        ">> Button[name=Missing]",
+        ">> Pane >> Button[name=Open]",
+        ">> Pane > Button[name=Open]",
+        ">> Pane[name=Last] > Button[name=Save]",
+        ">> Pane >> Pane > Button[name$=file]",
+        ">> Button[name=Open]:parent",
+        ">> Button:ancestor(2)",
+        ">> Button:ancestor(9)",
+        ">> Button[name=Open]:parent > Button",
+        ">> Button:nth(2)",
+        ">> Pane:nth(1) >> Button",
+    ];
+    for selector in selectors {
+        let path = sel(selector);
+        let find = || {
+            path.find_one_with_parent(&root).map(|(el, above)| {
+                let again = above.as_ref().and_then(|above| path.find_one_from_step_parent(above));
+                [Some(el), above, again].map(|el| el.and_then(|el| el.name()))
+            })
+        };
+        assert_eq!(MockElement::with_search(find), find(), "{selector}");
+    }
+}
+
+/// An element found by the platform is not looked for in the tree, and one that is not there
+/// needs no walk either.
+#[test]
+fn search_reads_no_children() {
+    let root = MockElement::parent("Window", "App", vec![MockElement::leaf("Button", "OK")]);
+    let before = MockElement::children_reads();
+    MockElement::with_search(|| {
+        assert!(sel(">> Button[name=OK]").find_one(&root).is_some());
+        assert!(sel(">> Button[name=Missing]").find_one(&root).is_none());
+    });
+    assert_eq!(MockElement::children_reads(), before);
+}
+
+/// The first container without the rest of the path is not searched twice.
+#[test]
+fn search_tries_each_container_once() {
+    let pane = |button| MockElement::parent("Pane", "P", vec![MockElement::leaf("Button", button)]);
+    let root = MockElement::parent("Window", "App", vec![pane("Save"), pane("Open"), pane("Open")]);
+    let before = MockElement::children_reads();
+    let found = MockElement::with_search(|| sel(">> Pane > Button[name=Open]").find_one(&root));
+    assert!(found.is_some());
+    assert_eq!(MockElement::children_reads() - before, 2);
+}
+
 /// The first match is the same element that `find_all` returns first.
 #[test]
 fn multi_step_first_match_agrees_with_find_all() {

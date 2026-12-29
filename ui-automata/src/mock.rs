@@ -4,12 +4,17 @@
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
-use crate::{AutomataError, Browser, ClickType, Desktop, Element, TabInfo, ToggleValue};
+use crate::{
+    AutomataError, Browser, ClickType, Desktop, Element, SearchAttr, SearchPart, TabInfo,
+    ToggleValue,
+};
 
 // ── MockElement ───────────────────────────────────────────────────────────────
 
 thread_local! {
     static CHILDREN_READS: Cell<usize> = const { Cell::new(0) };
+    static CAN_SEARCH: Cell<bool> = const { Cell::new(false) };
+    static SEARCH_MISSES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A scriptable element node. Use the builder helpers to construct trees.
@@ -210,6 +215,47 @@ impl MockElement {
         CHILDREN_READS.get()
     }
 
+    /// Run `f` with a platform that can search. Like UIA, it leaves out what it cannot look
+    /// for, here every predicate that is not exact. Without this, selectors walk the tree.
+    pub fn with_search<T>(f: impl FnOnce() -> T) -> T {
+        CAN_SEARCH.set(true);
+        let result = f();
+        CAN_SEARCH.set(false);
+        result
+    }
+
+    /// Run `f` with a platform whose search finds nothing, although a walk finds the element.
+    pub fn with_missing_search<T>(f: impl FnOnce() -> T) -> T {
+        SEARCH_MISSES.set(true);
+        let result = Self::with_search(f);
+        SEARCH_MISSES.set(false);
+        result
+    }
+
+    /// Descendants that fit all exact `parts`, depth-first.
+    fn fitting(&self, parts: &[SearchPart]) -> Vec<Self> {
+        let fits = |el: &Self| {
+            parts.iter().filter(|part| part.exact).all(|part| {
+                let actual = match part.attr {
+                    SearchAttr::Role => Some(el.role()),
+                    SearchAttr::Name => el.name(),
+                    SearchAttr::AutomationId => el.automation_id(),
+                    SearchAttr::Class => el.class_name(),
+                    SearchAttr::Help => return true,
+                };
+                actual.is_some_and(|a| part.values.contains(&a))
+            })
+        };
+        let mut found = vec![];
+        for child in self.inner.children.lock().unwrap().iter() {
+            if fits(child) {
+                found.push(child.clone());
+            }
+            found.extend(child.fitting(parts));
+        }
+        found
+    }
+
     /// Replace the element's children (simulates UI rebuild).
     pub fn set_children(&self, children: Vec<MockElement>) {
         for child in &children {
@@ -288,6 +334,24 @@ impl Element for MockElement {
         CHILDREN_READS.set(CHILDREN_READS.get() + 1);
         self.check_alive()?;
         Ok(self.inner.children.lock().unwrap().clone())
+    }
+
+    fn search(&self, parts: &[SearchPart], all: bool) -> Option<Vec<Self>> {
+        if !CAN_SEARCH.get() || !self.is_alive() {
+            return None;
+        }
+        if SEARCH_MISSES.get() {
+            return Some(vec![]);
+        }
+        let mut found = self.fitting(parts);
+        if !all {
+            found.truncate(1);
+        }
+        Some(found)
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     fn has_parent(&self) -> bool {
