@@ -814,6 +814,7 @@ const ALL_ACTION_TYPES: &[&str] = &[
     "WriteOutput",
     "Extract",
     "Exec",
+    "PowerShell",
     "Eval",
     "MoveFile",
     "BrowserNavigate",
@@ -956,6 +957,11 @@ fn lint_action(
                         );
                     }
                 }
+            }
+        }
+        "PowerShell" => {
+            if let Some((s, span)) = require_str(v, "script", path, diags) {
+                check_interpolation(s, &span, &format!("{path}.script"), params, diags);
             }
         }
         "ClickAt" => {

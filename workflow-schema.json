@@ -684,6 +684,32 @@
           ]
         },
         {
+          "description": "Run a PowerShell script and wait for it to end.\nThe step fails if the script throws, reports an error or ends with a non-zero `exit`:\n`$ErrorActionPreference` is `Stop`, so use `-ErrorAction SilentlyContinue` where an error is\nexpected, and check `$LASTEXITCODE` after a program.\nFaster than `Exec` with `powershell`: the process is started in advance.\nThe exit code is stored as `Exec` does it, for `ExecSucceeded`.\n`{output.*}` and `{param.*}` tokens in `script` are substituted before execution.",
+          "type": "object",
+          "properties": {
+            "key": {
+              "description": "If set, stdout is captured and each line stored in the output buffer under this key.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "script": {
+              "description": "Text of the script.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "PowerShell"
+            }
+          },
+          "required": [
+            "type",
+            "script"
+          ]
+        },
+        {
           "description": "Move a file from `source` to `destination`.\nFails if the destination already exists.\nCreates the destination directory if it does not exist.\n`{output.*}` tokens in both fields are substituted before execution.",
           "type": "object",
           "properties": {

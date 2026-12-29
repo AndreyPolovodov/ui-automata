@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::{
     AutomataError, Browser, ClickType, Desktop, Element, SelectorPath, ShadowDom, debug::dump_tree,
-    output::Output,
+    output::Output, powershell::PowerShell,
 };
 
 // ── ExtractAttribute ──────────────────────────────────────────────────────────
@@ -252,6 +252,21 @@ pub enum Action {
         key: Option<String>,
     },
 
+    /// Run a PowerShell script and wait for it to end.
+    /// The step fails if the script throws, reports an error or ends with a non-zero `exit`:
+    /// `$ErrorActionPreference` is `Stop`, so use `-ErrorAction SilentlyContinue` where an error is
+    /// expected, and check `$LASTEXITCODE` after a program.
+    /// Faster than `Exec` with `powershell`: the process is started in advance.
+    /// The exit code is stored as `Exec` does it, for `ExecSucceeded`.
+    /// `{output.*}` and `{param.*}` tokens in `script` are substituted before execution.
+    PowerShell {
+        /// Text of the script.
+        script: String,
+        /// If set, stdout is captured and each line stored in the output buffer under this key.
+        #[serde(default)]
+        key: Option<String>,
+    },
+
     /// Move a file from `source` to `destination`.
     /// Fails if the destination already exists.
     /// Creates the destination directory if it does not exist.
@@ -370,6 +385,10 @@ impl Action {
                     .unwrap_or_default();
                 format!("Exec({command} {}){k}", args.join(" "))
             }
+            Action::PowerShell { script, key } => {
+                let k = key.as_deref().map(|k| format!(" → {k}")).unwrap_or_default();
+                format!("PowerShell({script}){k}")
+            }
             Action::MoveFile {
                 source,
                 destination,
@@ -390,13 +409,14 @@ impl Action {
         }
     }
 
-    pub fn execute<D: Desktop>(
+    pub(crate) fn execute<D: Desktop>(
         &self,
         dom: &mut ShadowDom<D>,
         desktop: &D,
         output: &mut Output,
         locals: &mut HashMap<String, String>,
         params: &HashMap<String, String>,
+        powershell: &mut PowerShell,
     ) -> Result<(), AutomataError> {
         match self {
             Action::Click { scope, selector } => {
@@ -578,15 +598,7 @@ impl Action {
                 use std::process::{Command, Stdio};
                 let mut cmd = Command::new(command);
                 cmd.args(args);
-                // Without a console to inherit (pipe mode calls FreeConsole) every child
-                // gets a fresh visible console window; with Windows Terminal as the default
-                // host its window creation/teardown stalls the next UIA desktop walk ~60 s.
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    cmd.creation_flags(CREATE_NO_WINDOW);
-                }
+                crate::powershell::hide_console(&mut cmd);
                 if key.is_some() {
                     cmd.stdout(Stdio::piped());
                 }
@@ -596,24 +608,14 @@ impl Action {
                 let result = child
                     .wait_with_output()
                     .map_err(|e| AutomataError::Internal(format!("Exec: wait failed: {e}")))?;
-                let exit_code = result.status.code().unwrap_or(-1);
-                locals.insert(
-                    crate::condition::EXEC_EXIT_CODE_KEY.to_owned(),
-                    exit_code.to_string(),
-                );
-                if !result.status.success() {
-                    let stderr = String::from_utf8_lossy(&result.stderr);
-                    return Err(AutomataError::Internal(format!(
-                        "Exec: '{command}' exited with {}: {stderr}",
-                        result.status
-                    )));
-                }
-                if let Some(k) = key {
-                    for line in String::from_utf8_lossy(&result.stdout).lines() {
-                        output.push(k, line.to_string());
-                    }
-                }
-                Ok(())
+                finish_process(&format!("Exec: '{command}'"), &result, key, output, locals)
+            }
+
+            Action::PowerShell { script, key } => {
+                let result = powershell
+                    .run(script, key.is_some())
+                    .map_err(|e| AutomataError::Internal(format!("PowerShell: {e}")))?;
+                finish_process("PowerShell: the script", &result, key, output, locals)
             }
 
             Action::MoveFile {
@@ -779,6 +781,10 @@ impl Action {
                 args: args.iter().map(|a| sub(a)).collect(),
                 key: key.clone(),
             },
+            Action::PowerShell { script, key } => Action::PowerShell {
+                script: sub(script),
+                key: key.clone(),
+            },
             Action::MoveFile {
                 source,
                 destination,
@@ -816,6 +822,34 @@ impl Action {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// Stores the exit code and the output of a process that has ended.
+fn finish_process(
+    what: &str,
+    result: &std::process::Output,
+    key: &Option<String>,
+    output: &mut Output,
+    locals: &mut HashMap<String, String>,
+) -> Result<(), AutomataError> {
+    let exit_code = result.status.code().unwrap_or(-1);
+    locals.insert(
+        crate::condition::EXEC_EXIT_CODE_KEY.to_owned(),
+        exit_code.to_string(),
+    );
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        return Err(AutomataError::Internal(format!(
+            "{what} exited with {}: {stderr}",
+            result.status
+        )));
+    }
+    if let Some(k) = key {
+        for line in String::from_utf8_lossy(&result.stdout).lines() {
+            output.push(k, line.to_string());
+        }
+    }
+    Ok(())
+}
 
 /// Replace all `{output.<key>}` tokens in `s`.
 /// Checks the output buffer first (first value per key), then local vars.

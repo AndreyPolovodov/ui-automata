@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use crate::{
     Action, AnchorDef, AutomataError, Desktop, OnFailure, Plan, RecoveryHandler, ResumeStrategy,
-    RetryPolicy, ShadowDom, Step, output::Output, step::OnSuccess,
+    RetryPolicy, ShadowDom, Step, output::Output, powershell::PowerShell,
+    step::OnSuccess,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -55,6 +56,7 @@ pub struct Executor<D: Desktop> {
     pub dom: ShadowDom<D>,
     pub desktop: D,
     pub global_handlers: Vec<RecoveryHandler>,
+    powershell: PowerShell,
 }
 
 impl<D: Desktop> Executor<D> {
@@ -63,6 +65,7 @@ impl<D: Desktop> Executor<D> {
             dom: ShadowDom::new(),
             desktop,
             global_handlers: vec![],
+            powershell: PowerShell::default(),
         }
     }
 
@@ -383,6 +386,7 @@ impl<D: Desktop> Executor<D> {
             &mut state.output,
             &mut state.locals,
             &state.params,
+            &mut self.powershell,
         )
     }
 

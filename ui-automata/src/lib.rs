@@ -10,6 +10,7 @@ mod node_cache;
 mod output;
 mod plan;
 mod platform;
+mod powershell;
 mod recovery;
 mod registry;
 pub mod schema;
