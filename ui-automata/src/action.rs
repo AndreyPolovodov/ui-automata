@@ -87,7 +87,8 @@ pub enum Action {
         text: String,
     },
 
-    /// Send a key expression (e.g. `"{ENTER}"`, `"{TAB}"`) to the element.
+    /// Press keys (e.g. `"{ENTER}"`, `"{ctrl}e"`) in the element, whatever the keyboard layout is.
+    /// A letter is the key of the US keyboard, not a character: use `TypeText` for text.
     PressKey {
         scope: String,
         selector: SelectorPath,

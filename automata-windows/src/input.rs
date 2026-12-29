@@ -7,10 +7,12 @@ pub use windows_impl::*;
 mod windows_impl {
     use std::mem::size_of;
 
+    use uiautomation::inputs::{Keyboard, Parser};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+        KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
         MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+        MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
@@ -129,19 +131,151 @@ mod windows_impl {
         Ok(())
     }
 
-    /// Send key strokes using the uiautomation `send_keys` syntax.
-    /// Modifiers: `{ctrl}v`, `{alt}(F4)`, `{shift}(AB)` (`()` groups keys held with the modifier).
+    /// Press keys, not characters: `e` is the E key whatever the keyboard layout is, as when a
+    /// person presses it. Letters, digits and `;=,-./[]\'` with the backtick stand for the keys
+    /// of the US keyboard; use [`type_text`] for text.
+    ///
+    /// Modifiers: `{ctrl}v`, `{alt}{f4}`, `{shift}(ab)` (`()` groups keys held with the modifier).
     /// Special keys: `{enter}`, `{tab}`, `{esc}`, `{home}`, `{end}`, `{delete}`, `{backspace}`, `{up}`, `{down}`.
-    /// Literal braces/parens: `{{` `}}` `{(` `{)`.
     pub fn key_press(keys: &str) -> Result<(), String> {
-        uiautomation::inputs::Keyboard::new()
-            .send_keys(&normalise_key(keys))
-            .map_err(|e| format!("key_press failed: {e}"))
+        for chord in parse_keys(&normalise_key(keys))? {
+            press_chord(&chord).map_err(|e| format!("key_press failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Key {
+        /// `{enter}`: uiautomation knows these names.
+        Named(String),
+        /// Virtual key code. uiautomation takes a letter for a character and looks for it in the
+        /// current layout; a Russian one has no Latin letters, so no key would be pressed.
+        Code(u8),
+    }
+
+    /// Keys pressed one by one while the modifiers (`{ctrl}{shift}`) are held.
+    #[derive(Debug, PartialEq)]
+    struct Chord {
+        modifiers: String,
+        keys: Vec<Key>,
+    }
+
+    fn parse_keys(keys: &str) -> Result<Vec<Chord>, String> {
+        let mut chords = vec![];
+        let mut modifiers = String::new();
+        let mut group: Option<Vec<Key>> = None;
+        let mut rest = keys;
+        while let Some(ch) = rest.chars().next() {
+            let key = if ch == '{' {
+                let end = rest.find('}').ok_or_else(|| format!("no closing brace in {keys:?}"))?;
+                let (name, tail) = rest.split_at(end + 1);
+                rest = tail;
+                let parsed = Parser::new(false)
+                    .parse_input(name)
+                    .ok()
+                    // Key names are longer than one character; {(} is the character itself.
+                    .filter(|_| name.chars().count() > 3)
+                    .ok_or_else(|| format!("unknown key {name:?} in {keys:?}"))?;
+                if parsed.iter().all(|input| input.is_holdkey_only()) {
+                    modifiers.push_str(name);
+                    continue;
+                }
+                Key::Named(name.to_string())
+            } else {
+                rest = &rest[ch.len_utf8()..];
+                if ch == '(' && group.is_none() && !modifiers.is_empty() {
+                    group = Some(vec![]);
+                    continue;
+                }
+                if ch == ')' && group.is_some() {
+                    let keys = group.take().unwrap_or_default();
+                    chords.push(Chord { modifiers: std::mem::take(&mut modifiers), keys });
+                    continue;
+                }
+                Key::Code(key_code(ch).ok_or_else(|| {
+                    format!(
+                        "no key for {ch:?} in {keys:?}: use TypeText for text, \
+                         or name the key, such as {{shift}}/ for a question mark"
+                    )
+                })?)
+            };
+            match &mut group {
+                Some(group) => group.push(key),
+                None => chords.push(Chord {
+                    modifiers: std::mem::take(&mut modifiers),
+                    keys: vec![key],
+                }),
+            }
+        }
+        if group.is_some() {
+            return Err(format!("no closing parenthesis in {keys:?}"));
+        }
+        if !modifiers.is_empty() {
+            // A modifier pressed alone, such as {alt} for the menu.
+            chords.push(Chord { modifiers, keys: vec![] });
+        }
+        Ok(chords)
+    }
+
+    /// Code of the key that has `ch` on the US keyboard. The Russian layout has the same codes.
+    fn key_code(ch: char) -> Option<u8> {
+        Some(match ch.to_ascii_uppercase() {
+            c @ ('A'..='Z' | '0'..='9' | ' ') => c as u8,
+            ';' => 0xBA,
+            '=' => 0xBB,
+            ',' => 0xBC,
+            '-' => 0xBD,
+            '.' => 0xBE,
+            '/' => 0xBF,
+            '`' => 0xC0,
+            '[' => 0xDB,
+            '\\' => 0xDC,
+            ']' => 0xDD,
+            '\'' => 0xDE,
+            _ => return None,
+        })
+    }
+
+    fn press_chord(chord: &Chord) -> uiautomation::Result<()> {
+        // Releases the modifiers when dropped, also after an error.
+        let mut held = Keyboard::new();
+        if !chord.modifiers.is_empty() {
+            held.begin_hold_keys(&chord.modifiers)?;
+        }
+        for key in &chord.keys {
+            match key {
+                Key::Named(name) => Keyboard::new().send_keys(name)?,
+                Key::Code(code) => press_code(*code)?,
+            }
+        }
+        held.end_hold_keys()
+    }
+
+    fn press_code(code: u8) -> uiautomation::Result<()> {
+        /// The pause that uiautomation makes after each event.
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+        for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+            let input = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(code.into()),
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            };
+            if unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 0 {
+                return Err(windows::core::Error::from_win32().to_string().into());
+            }
+            std::thread::sleep(PAUSE);
+        }
+        Ok(())
     }
 
     /// Convert `ctrl+shift+a` style combos to uiautomation `{ctrl}{shift}a` syntax.
     /// Passes through strings that already contain `{` unchanged.
-    pub(crate) fn normalise_key(keys: &str) -> std::borrow::Cow<'_, str> {
+    fn normalise_key(keys: &str) -> std::borrow::Cow<'_, str> {
         if keys.contains('{') {
             return std::borrow::Cow::Borrowed(keys);
         }
@@ -171,6 +305,68 @@ mod windows_impl {
         uiautomation::inputs::Keyboard::new()
             .send_text(text)
             .map_err(|e| format!("type_text failed: {e}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{Chord, Key, normalise_key, parse_keys};
+
+        fn chord(modifiers: &str, keys: Vec<Key>) -> Chord {
+            Chord { modifiers: modifiers.into(), keys }
+        }
+
+        fn named(name: &str) -> Key {
+            Key::Named(name.into())
+        }
+
+        #[test]
+        fn letters_digits_and_signs_are_key_codes() {
+            for (keys, code) in [("e", b'E'), ("E", b'E'), ("7", b'7'), ("/", 0xBF), ("[", 0xDB)] {
+                assert_eq!(parse_keys(keys), Ok(vec![chord("", vec![Key::Code(code)])]));
+            }
+        }
+
+        #[test]
+        fn modifiers_hold_the_next_key_only() {
+            assert_eq!(
+                parse_keys("{ctrl}{shift}ea{enter}"),
+                Ok(vec![
+                    chord("{ctrl}{shift}", vec![Key::Code(b'E')]),
+                    chord("", vec![Key::Code(b'A')]),
+                    chord("", vec![named("{enter}")]),
+                ])
+            );
+        }
+
+        #[test]
+        fn modifiers_hold_a_group() {
+            assert_eq!(
+                parse_keys("{ctrl}(k{f4})c"),
+                Ok(vec![
+                    chord("{ctrl}", vec![Key::Code(b'K'), named("{f4}")]),
+                    chord("", vec![Key::Code(b'C')]),
+                ])
+            );
+        }
+
+        #[test]
+        fn modifier_alone_is_pressed() {
+            assert_eq!(parse_keys("{alt}"), Ok(vec![chord("{alt}", vec![])]));
+        }
+
+        #[test]
+        fn plus_syntax() {
+            let expected = Ok(vec![chord("{ctrl}{shift}", vec![Key::Code(b'S')])]);
+            assert_eq!(parse_keys(&normalise_key("ctrl+shift+s")), expected);
+        }
+
+        /// A character that is not on a key of its own is an error, not text.
+        #[test]
+        fn text_and_bad_syntax_are_rejected() {
+            for keys in ["у", "?", "{ctrl}у", "(", "{nokey}", "{ctrl", "{ctrl}(a", "{{}", "{}}", "{(}"] {
+                assert!(parse_keys(keys).is_err(), "{keys}");
+            }
+        }
     }
 }
 

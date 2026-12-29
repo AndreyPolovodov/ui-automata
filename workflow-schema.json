@@ -234,7 +234,7 @@
           ]
         },
         {
-          "description": "Send a key expression (e.g. `\"{ENTER}\"`, `\"{TAB}\"`) to the element.",
+          "description": "Press keys (e.g. `\"{ENTER}\"`, `\"{ctrl}e\"`) in the element, whatever the keyboard layout is.\nA letter is the key of the US keyboard, not a character: use `TypeText` for text.",
           "type": "object",
           "properties": {
             "key": {
