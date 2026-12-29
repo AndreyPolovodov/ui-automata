@@ -272,6 +272,16 @@ pub trait Element: Clone + 'static {
     fn close(&self) -> Result<(), AutomataError>;
 }
 
+/// Whose top-level windows to look for, see [`Desktop::windows_of`].
+#[derive(Debug, Clone, Copy)]
+pub enum WindowOwner<'a> {
+    /// Process name without `.exe`, case-insensitive.
+    Process(&'a str),
+    Pid(u32),
+    /// One exact window.
+    Hwnd(u64),
+}
+
 /// Platform desktop: discovers windows and provides foreground state.
 pub trait Desktop: Send + 'static {
     type Elem: Element;
@@ -282,6 +292,24 @@ pub trait Desktop: Send + 'static {
 
     /// All top-level application windows currently visible.
     fn application_windows(&self) -> Result<Vec<Self::Elem>, AutomataError>;
+
+    /// Top-level application windows of one program, or one known window.
+    ///
+    /// Listing every window waits for each program that does not respond, about 10 s.
+    /// A platform overrides this to leave the windows of other programs alone.
+    ///
+    /// Empty when there are none. An error when they exist but none of them responds.
+    fn windows_of(&self, owner: WindowOwner) -> Result<Vec<Self::Elem>, AutomataError> {
+        let mut windows = self.application_windows()?;
+        windows.retain(|w| match owner {
+            WindowOwner::Process(name) => w
+                .process_name()
+                .is_some_and(|n| n.to_lowercase() == name.to_lowercase()),
+            WindowOwner::Pid(pid) => w.process_id().is_ok_and(|p| p == pid),
+            WindowOwner::Hwnd(hwnd) => w.hwnd() == Some(hwnd),
+        });
+        Ok(windows)
+    }
 
     /// Launch an executable by name or full path. Returns the process ID.
     fn open_application(&self, exe: &str) -> Result<u32, AutomataError>;

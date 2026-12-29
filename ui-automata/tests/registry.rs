@@ -1,5 +1,5 @@
 use ui_automata::mock::{MockDesktop, MockElement};
-use ui_automata::{AnchorDef, Element, SelectorPath, ShadowDom};
+use ui_automata::{AnchorDef, Condition, Element, Output, SelectorPath, ShadowDom};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -190,6 +190,32 @@ fn unmount_removes_anchor_completely() {
 
     dom.unmount(&["dialog"], &desktop);
     assert!(!dom.is_live("dialog"));
+}
+
+// ── WindowClosed ──────────────────────────────────────────────────────────────
+
+/// A window that does not respond is not a closed one.
+#[test]
+fn window_closed_needs_the_window_to_be_gone() {
+    let (mut desktop, _window, _toolbar) = make_desktop();
+    let mut dom = ShadowDom::new();
+    dom.mount(
+        vec![AnchorDef::root("main_window", sel("Window[name=App]"))],
+        &desktop,
+    )
+    .unwrap();
+    let closed = Condition::WindowClosed { anchor: "main_window".into() };
+    let mut is_closed = |desktop: &MockDesktop| {
+        let (locals, params) = Default::default();
+        closed.evaluate(&mut dom, desktop, &locals, &params, &Output::new()).unwrap()
+    };
+
+    assert!(!is_closed(&desktop));
+    desktop.not_responding = true;
+    assert!(!is_closed(&desktop));
+    desktop.not_responding = false;
+    desktop.windows.clear();
+    assert!(is_closed(&desktop));
 }
 
 // ── Direct insert ─────────────────────────────────────────────────────────────

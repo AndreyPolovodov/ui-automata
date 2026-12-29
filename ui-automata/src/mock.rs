@@ -519,6 +519,8 @@ pub struct MockDesktop {
     pub browser: MockBrowser,
     /// Every pointer travel the runner set, in order.
     pub mouse_moves: std::sync::Mutex<Vec<std::time::Duration>>,
+    /// Set to `true` to make window searches fail, as when the program hangs.
+    pub not_responding: bool,
 }
 
 impl MockDesktop {
@@ -528,6 +530,7 @@ impl MockDesktop {
             foreground: None,
             browser: MockBrowser,
             mouse_moves: Default::default(),
+            not_responding: false,
         }
     }
 }
@@ -541,6 +544,9 @@ impl Desktop for MockDesktop {
     }
 
     fn application_windows(&self) -> Result<Vec<MockElement>, AutomataError> {
+        if self.not_responding {
+            return Err(AutomataError::Platform("the window does not respond".into()));
+        }
         Ok(self.windows.clone())
     }
 
