@@ -404,6 +404,20 @@ fn multi_step_stops_at_first_match() {
     assert_eq!(MockElement::children_reads() - before, 6);
 }
 
+/// A `:nth(n)` search stops at match `n`: the rest of the window is not read.
+#[test]
+fn nth_stops_at_its_match() {
+    let pane = |i| MockElement::parent("Pane", format!("P{i}"), vec![MockElement::leaf("Button", format!("B{i}"))]);
+    let root = MockElement::parent("Window", "App", (0..100).map(pane).collect());
+
+    let before = MockElement::children_reads();
+    let found = sel(">> Button:nth(1)").find_one(&root).unwrap();
+
+    assert_eq!(found.name(), Some("B1".into()));
+    // Window, Pane "P0", its button, Pane "P1".
+    assert_eq!(MockElement::children_reads() - before, 4);
+}
+
 /// The first match is the same element that `find_all` returns first.
 #[test]
 fn multi_step_first_match_agrees_with_find_all() {
