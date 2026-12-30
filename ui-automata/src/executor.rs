@@ -199,7 +199,7 @@ impl<D: Desktop> Executor<D> {
             let mut last_poll: Option<bool> = None;
             let mut condition_hint: Option<String> = None;
             loop {
-                let (satisfied, hint) = match self.eval(&expect, state) {
+                let (satisfied, hint) = match self.poll(&expect, state) {
                     Ok(b) => (b, None),
                     Err(crate::AutomataError::ConditionFalse(h)) => (false, Some(h)),
                     Err(e) => return Err(e),
@@ -353,7 +353,7 @@ impl<D: Desktop> Executor<D> {
             // Re-poll expect with a fresh timeout.
             let deadline = Instant::now() + timeout;
             loop {
-                if self.eval(expect, state)? {
+                if self.poll(expect, state)? {
                     self.log_info(&format!("{label}: fallback succeeded"));
                     return Ok(match step.on_success {
                         OnSuccess::Continue => StepOutcome::Continue,
@@ -402,6 +402,24 @@ impl<D: Desktop> Executor<D> {
             &state.params,
             &state.output,
         )
+    }
+
+    /// [`eval`](Self::eval) for a condition that is asked again until it holds. The quick search
+    /// is enough while it does not. When it holds because something was not found, as in `Not`,
+    /// that has to be confirmed.
+    fn poll(
+        &mut self,
+        cond: &crate::Condition,
+        state: &WorkflowState,
+    ) -> Result<bool, AutomataError> {
+        self.dom.quick = true;
+        let mut holds = self.eval(cond, state);
+        self.dom.quick = false;
+        if matches!(holds, Ok(true)) && !self.dom.missed.is_empty() {
+            holds = self.eval(cond, state);
+        }
+        self.dom.missed.clear();
+        holds
     }
 
     /// Evaluate a condition against the current DOM state. Used by `WorkflowFile::run()`

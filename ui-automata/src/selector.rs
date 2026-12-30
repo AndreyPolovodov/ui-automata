@@ -193,15 +193,6 @@ impl SelectorPath {
         self.find_one_with_parent(root).map(|(el, _)| el)
     }
 
-    /// [`find_one`](Self::find_one) that asks about each element instead of using the search
-    /// of the platform.
-    pub(crate) fn walk_one<E: Element>(&self, root: &E) -> Option<E> {
-        WALK_ONLY.set(true);
-        let found = self.find_one(root);
-        WALK_ONLY.set(false);
-        found
-    }
-
     /// Find all elements matching this path, starting from `root`.
     pub fn find_all<E: Element>(&self, root: &E) -> Vec<E> {
         if self.steps.is_empty() {
@@ -228,10 +219,20 @@ impl SelectorPath {
     /// root.  The step parent is `None` for root-step selectors that match the
     /// root element itself.
     pub fn find_one_with_parent<E: Element>(&self, root: &E) -> Option<(E, Option<E>)> {
+        self.first_with_parent(root, false)
+    }
+
+    /// [`find_one_with_parent`](Self::find_one_with_parent) that asks about each element
+    /// instead of using the search of the platform.
+    pub(crate) fn walk_one_with_parent<E: Element>(&self, root: &E) -> Option<(E, Option<E>)> {
+        self.first_with_parent(root, true)
+    }
+
+    fn first_with_parent<E: Element>(&self, root: &E, walk: bool) -> Option<(E, Option<E>)> {
         if self.steps.is_empty() {
             return None;
         }
-        find_first_with_step_parent(root, &self.steps)
+        find_first_with_step_parent(root, &self.steps, walk)
     }
 
     /// Test whether a `TabInfo` matches the predicates in the first step of this selector.
@@ -298,7 +299,7 @@ impl SelectorPath {
             }
             Combinator::Descendant => {
                 if step.nth.is_none() {
-                    return first_ascended_descendant(step_parent, step);
+                    return first_ascended_descendant(step_parent, step, false);
                 }
                 let mut acc = vec![];
                 collect_descendants(step_parent, step, &mut acc, step.enough());
@@ -425,22 +426,19 @@ fn collect_descendants<E: Element>(
     }
 }
 
-thread_local! {
-    /// Set by [`SelectorPath::walk_one`].
-    static WALK_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// The first descendant of `origin` that matches `step` and that `accept` takes, in DFS
 /// order. The platform is asked for the first element that fits; only if that one is not
 /// taken, for all of them.
 ///
-/// The outer `None` means that the platform cannot search and the tree has to be walked.
+/// The outer `None` means that the tree has to be walked: the caller wants it (`walk`) or
+/// the platform cannot search.
 fn search_descendants<E: Element, T>(
     origin: &E,
     step: &PathStep,
+    walk: bool,
     accept: impl Fn(&E) -> Option<T>,
 ) -> Option<Option<T>> {
-    if WALK_ONLY.get() {
+    if walk {
         return None;
     }
     let parts = step.search_parts();
@@ -459,8 +457,12 @@ fn search_descendants<E: Element, T>(
 /// Returns both the match and its immediate DFS parent (the element whose
 /// `children()` yields the match) so callers can store the parent for narrow
 /// stale-re-resolution.
-fn collect_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<(E, E)> {
-    search_descendants(parent, step, |el| {
+fn collect_first_with_parent<E: Element>(
+    parent: &E,
+    step: &PathStep,
+    walk: bool,
+) -> Option<(E, E)> {
+    search_descendants(parent, step, walk, |el| {
         Some((el.clone(), el.tree_parent().unwrap_or_else(|| parent.clone())))
     })
     .unwrap_or_else(|| walk_first_with_parent(parent, step))
@@ -485,8 +487,8 @@ fn walk_first_with_parent<E: Element>(parent: &E, step: &PathStep) -> Option<(E,
 /// The first descendant of `parent` matching `step`, in DFS pre-order, that can be
 /// lifted by `step.ascend` levels, lifted. A match too close to the top is skipped,
 /// as `find_all` skips it.
-fn first_ascended_descendant<E: Element>(parent: &E, step: &PathStep) -> Option<E> {
-    search_descendants(parent, step, |el| ascend_n(el.clone(), step.ascend))
+fn first_ascended_descendant<E: Element>(parent: &E, step: &PathStep, walk: bool) -> Option<E> {
+    search_descendants(parent, step, walk, |el| ascend_n(el.clone(), step.ascend))
         .unwrap_or_else(|| walk_first_ascended(parent, step))
 }
 
@@ -511,9 +513,10 @@ fn find_first_via_descendants<E: Element>(
     parent: &E,
     step: &PathStep,
     rest: &[PathStep],
+    walk: bool,
 ) -> Option<(E, Option<E>)> {
-    search_descendants(parent, step, |el| find_rest(el, step, rest))
-        .unwrap_or_else(|| walk_via_descendants(parent, step, rest))
+    search_descendants(parent, step, walk, |el| find_rest(el, step, rest, walk))
+        .unwrap_or_else(|| walk_via_descendants(parent, step, rest, walk))
 }
 
 /// Resolve `rest` from an element that matches `step`.
@@ -521,24 +524,26 @@ fn find_rest<E: Element>(
     el: &E,
     step: &PathStep,
     rest: &[PathStep],
+    walk: bool,
 ) -> Option<(E, Option<E>)> {
     let origin = ascend_n(el.clone(), step.ascend)?;
-    find_first_with_step_parent(&origin, rest)
+    find_first_with_step_parent(&origin, rest, walk)
 }
 
 fn walk_via_descendants<E: Element>(
     parent: &E,
     step: &PathStep,
     rest: &[PathStep],
+    walk: bool,
 ) -> Option<(E, Option<E>)> {
     for child in parent.children().ok()? {
         if step_matches(step, &child) {
-            let found = find_rest(&child, step, rest);
+            let found = find_rest(&child, step, rest, walk);
             if found.is_some() {
                 return found;
             }
         }
-        let found = walk_via_descendants(&child, step, rest);
+        let found = walk_via_descendants(&child, step, rest, walk);
         if found.is_some() {
             return found;
         }
@@ -550,6 +555,7 @@ fn walk_via_descendants<E: Element>(
 fn find_first_with_step_parent<E: Element>(
     origin: &E,
     steps: &[PathStep],
+    walk: bool,
 ) -> Option<(E, Option<E>)> {
     let step = &steps[0];
     let rest = &steps[1..];
@@ -602,9 +608,10 @@ fn find_first_with_step_parent<E: Element>(
                         }
                     })
                 } else if step.ascend > 0 {
-                    first_ascended_descendant(origin, step).map(|a| (a, None))
+                    first_ascended_descendant(origin, step, walk).map(|a| (a, None))
                 } else {
-                    collect_first_with_parent(origin, step).map(|(el, parent)| (el, Some(parent)))
+                    collect_first_with_parent(origin, step, walk)
+                        .map(|(el, parent)| (el, Some(parent)))
                 }
             }
         };
@@ -613,7 +620,7 @@ fn find_first_with_step_parent<E: Element>(
     // Not the final step. Without :nth, descendants are tried one by one so that
     // the walk stops at the first complete match.
     if matches!(step.combinator, Combinator::Descendant) && step.nth.is_none() {
-        return find_first_via_descendants(origin, step, rest);
+        return find_first_via_descendants(origin, step, rest, walk);
     }
 
     // Otherwise find all candidates for this step, then descend.
@@ -650,7 +657,7 @@ fn find_first_with_step_parent<E: Element>(
     };
 
     for candidate in candidates {
-        if let Some(result) = find_first_with_step_parent(&candidate, rest) {
+        if let Some(result) = find_first_with_step_parent(&candidate, rest, walk) {
             return Some(result);
         }
     }

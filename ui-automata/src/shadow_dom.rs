@@ -3,7 +3,7 @@
 /// Anchors are declared with a tier and a selector path relative to a named
 /// parent (or the desktop root). The registry holds live handles and re-queries
 /// them transparently on staleness using a walk-up strategy.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     AutomataError, Browser, Desktop, Element, SelectorPath, TabHandle, WindowOwner,
@@ -68,6 +68,11 @@ pub struct ShadowDom<D: Desktop> {
     depth: usize,
     /// Tab anchor handles: keyed by depth-prefixed anchor name.
     tab_handles: HashMap<String, TabHandle>,
+    /// Only search, do not confirm "not found" by a walk: for polling, which asks again.
+    pub(crate) quick: bool,
+    /// Selectors that a `quick` search did not find. Searching again would tell nothing new,
+    /// so they are walked at once.
+    pub(crate) missed: HashSet<String>,
 }
 
 impl<D: Desktop> ShadowDom<D> {
@@ -81,6 +86,8 @@ impl<D: Desktop> ShadowDom<D> {
             launch_context: None,
             depth: 0,
             tab_handles: HashMap::new(),
+            quick: false,
+            missed: HashSet::new(),
         }
     }
 
@@ -337,6 +344,10 @@ impl<D: Desktop> ShadowDom<D> {
         selector: &SelectorPath,
         desktop: &D,
     ) -> Result<Option<D::Elem>, AutomataError> {
+        if scope == "_desktop" {
+            let windows = desktop.application_windows().unwrap_or_default();
+            return Ok(self.find_under(&windows, selector).map(|(el, _)| el));
+        }
         let key = self.effective_key(scope);
 
         // Tab scope: delegate to the parent Browser anchor with a document-scoped selector.
@@ -401,12 +412,40 @@ impl<D: Desktop> ShadowDom<D> {
             Ok(el) => el.clone(),
             Err(_) => return Ok(None),
         };
-        let found = selector.find_one_with_parent(&root);
+        let found = self.find_under(&[root], selector);
         if let Some((ref el, ref parent)) = found {
             self.nodes
                 .set_found(&key, sel_key, el.clone(), parent.clone());
         }
         Ok(found.map(|(el, _)| el))
+    }
+
+    /// First match under any of `roots`, with its step parent.
+    ///
+    /// The search of the platform is fast, but it can miss an element that is there, it seems
+    /// when another part of the window closes meanwhile. Walking the tree loses only that part.
+    /// So "not found" is confirmed by a walk, except while `quick`.
+    fn find_under(
+        &mut self,
+        roots: &[D::Elem],
+        selector: &SelectorPath,
+    ) -> Option<(D::Elem, Option<D::Elem>)> {
+        let name = selector.to_string();
+        if self.quick || !self.missed.contains(&name) {
+            let found = roots.iter().find_map(|root| selector.find_one_with_parent(root));
+            if found.is_some() {
+                return found;
+            }
+        }
+        if self.quick {
+            self.missed.insert(name);
+            return None;
+        }
+        let found = roots.iter().find_map(|root| selector.walk_one_with_parent(root));
+        if found.is_some() {
+            log::info!("the search missed '{selector}', walking the tree found it");
+        }
+        found
     }
 
     // ── Internal resolution ───────────────────────────────────────────────────
@@ -540,7 +579,7 @@ impl<D: Desktop> ShadowDom<D> {
                     })?
                     .clone();
 
-                def.selector.find_one(&parent).ok_or_else(|| {
+                self.find_under(&[parent], &def.selector).map(|(el, _)| el).ok_or_else(|| {
                     AutomataError::Internal(format!(
                         "anchor '{key}' not found under '{raw_parent_name}' \
                          (selector: {})",

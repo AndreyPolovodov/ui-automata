@@ -398,14 +398,14 @@ phases:
     assert_eq!(val.as_deref(), Some("second_value"));
 }
 
-/// The search of the platform misses a button that a walk finds: both an action that needs the
-/// element and Extract, which may find nothing, fail and tell about the miss.
-#[test]
-fn missed_element_fails_the_action() {
-    for action in ["type: Invoke", "type: Extract\n          key: text"] {
-        let yaml = format!(
-            r#"
+/// One step that extracts the name of the button OK, in a window that has only this button.
+/// `rest` holds the other keys of the step.
+fn extract_ok_step(scope: &str, rest: &str) -> (Result<(), ui_automata::AutomataError>, Option<String>) {
+    let yaml = format!(
+        r#"
 name: test
+defaults:
+  timeout: 50ms
 anchors:
   app:
     type: Root
@@ -414,26 +414,78 @@ phases:
   - name: main
     mount: [app]
     steps:
-      - intent: use the button
+      - intent: read the button
         action:
-          {action}
-          scope: app
+          type: Extract
+          key: name
+          attribute: name
+          scope: {scope}
           selector: ">> [role=button][name=OK]"
-        expect:
-          type: ElementFound
-          scope: app
-          selector: ">> [role=button][name=Done]"
-        timeout: 50ms
+        {rest}
 "#
-        );
-        let desktop = ui_automata::mock::mock_desktop_from_yaml(
-            "role: window\nname: App\nchildren:\n  - role: button\n    name: OK\n",
-        );
-        let (result, _) = ui_automata::mock::MockElement::with_missing_search(|| {
-            run_extract(&yaml, desktop, "text")
-        });
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("walking the tree finds it"), "{action}: {error}");
-        assert!(error.contains("still does not find it"), "{action}: {error}");
+    );
+    let desktop = ui_automata::mock::mock_desktop_from_yaml(
+        "role: window\nname: App\nchildren:\n  - role: button\n    name: OK\n",
+    );
+    run_extract(&yaml, desktop, "name")
+}
+
+const OK_FOUND: &str = r#"{type: ElementFound, scope: app, selector: ">> [role=button][name=OK]"}"#;
+
+/// The search of the platform misses a button that a walk finds: an action still gets it, in a
+/// window and in `_desktop`, and a precondition does not skip the step.
+#[test]
+fn missed_element_is_found_by_a_walk() {
+    for (scope, rest) in [
+        ("app", "expect: {type: Always}".to_string()),
+        ("_desktop", "expect: {type: Always}".to_string()),
+        ("app", format!("precondition: {OK_FOUND}\n        expect: {{type: Always}}")),
+    ] {
+        let (result, name) =
+            ui_automata::mock::MockElement::with_missing_search(|| extract_ok_step(scope, &rest));
+        assert!(result.is_ok(), "{scope}, {rest}: {result:?}");
+        assert_eq!(name.as_deref(), Some("OK"), "{scope}, {rest}");
     }
+}
+
+/// The search misses a button that is there: `Not(ElementFound)` does not hold.
+#[test]
+fn missed_element_does_not_count_as_gone() {
+    let rest = format!("expect: {{type: Not, condition: {OK_FOUND}}}");
+    let (result, _) =
+        ui_automata::mock::MockElement::with_missing_search(|| extract_ok_step("app", &rest));
+    assert!(result.unwrap_err().to_string().contains("timed out"));
+}
+
+/// Waiting for an element that does not appear only searches: a longer wait walks no more.
+#[test]
+fn polling_does_not_walk() {
+    let reads = |timeout: &str| {
+        let rest = format!(
+            "expect: {{type: ElementFound, scope: app, selector: '>> [name=Done]'}}\n        timeout: {timeout}"
+        );
+        let before = ui_automata::mock::MockElement::children_reads();
+        let (result, _) =
+            ui_automata::mock::MockElement::with_search(|| extract_ok_step("app", &rest));
+        assert!(result.is_err());
+        ui_automata::mock::MockElement::children_reads() - before
+    };
+    assert_eq!(reads("1ms"), reads("450ms"));
+}
+
+/// Waiting until an element is gone costs one search and one walk.
+#[test]
+fn gone_is_one_search_and_one_walk() {
+    use ui_automata::mock::MockElement;
+    let cost = |expect: &str| {
+        let before = (MockElement::searches(), MockElement::children_reads());
+        let (result, _) =
+            MockElement::with_search(|| extract_ok_step("app", &format!("expect: {expect}")));
+        assert!(result.is_ok(), "{result:?}");
+        (MockElement::searches() - before.0, MockElement::children_reads() - before.1)
+    };
+    let (searches, reads) = cost("{type: Always}");
+    let gone = "{type: Not, condition: {type: ElementFound, scope: app, selector: '>> [name=Done]'}}";
+    // The window has one child, so a walk reads the children twice.
+    assert_eq!(cost(gone), (searches + 1, reads + 2));
 }

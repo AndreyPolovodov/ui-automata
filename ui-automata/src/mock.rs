@@ -13,6 +13,7 @@ use crate::{
 
 thread_local! {
     static CHILDREN_READS: Cell<usize> = const { Cell::new(0) };
+    static SEARCHES: Cell<usize> = const { Cell::new(0) };
     static CAN_SEARCH: Cell<bool> = const { Cell::new(false) };
     static SEARCH_MISSES: Cell<bool> = const { Cell::new(false) };
 }
@@ -215,6 +216,11 @@ impl MockElement {
         CHILDREN_READS.get()
     }
 
+    /// How many times the platform searched on this thread, see `with_search`.
+    pub fn searches() -> usize {
+        SEARCHES.get()
+    }
+
     /// Run `f` with a platform that can search. Like UIA, it leaves out what it cannot look
     /// for, here every predicate that is not exact. Without this, selectors walk the tree.
     pub fn with_search<T>(f: impl FnOnce() -> T) -> T {
@@ -340,6 +346,7 @@ impl Element for MockElement {
         if !CAN_SEARCH.get() || !self.is_alive() {
             return None;
         }
+        SEARCHES.set(SEARCHES.get() + 1);
         if SEARCH_MISSES.get() {
             return Some(vec![]);
         }
