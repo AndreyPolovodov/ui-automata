@@ -84,14 +84,20 @@ impl Desktop {
     /// program that does not respond delays only the search for its own windows.
     pub fn windows_of(&self, owner: ui_automata::WindowOwner) -> Result<Vec<UIElement>, UiError> {
         use std::collections::HashMap;
+        use std::time::{Duration, Instant};
         use ui_automata::WindowOwner;
         use uiautomation::UIAutomation;
-        use uiautomation::types::ControlType;
+        use uiautomation::types::{ControlType, UIProperty};
         use windows::Win32::Foundation::{HWND, LPARAM};
         use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
         use windows::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
         };
+
+        /// As long as a search from the desktop waits for a window that does not answer.
+        const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+        /// So many stand-ins within [`ANSWER_TIMEOUT`] mean a program without UIA support.
+        const NO_UIA_STAND_INS: u32 = 10;
 
         unsafe extern "system" fn add(hwnd: HWND, all: LPARAM) -> windows::core::BOOL {
             unsafe { (*(all.0 as *mut Vec<HWND>)).push(hwnd) };
@@ -118,7 +124,33 @@ impl Desktop {
             .map_err(|e| UiError::Platform(e.to_string()))?;
         let mut names: HashMap<u32, bool> = HashMap::new();
         let auto = UIAutomation::new_direct().map_err(|e| UiError::Platform(e.to_string()))?;
-        let mut unreadable = None;
+
+        // When a program does not answer in about 5 s, UIA makes a stand-in for its window: no
+        // automation id, a general role. A WPF window asked right after it appears does that,
+        // https://github.com/dotnet/wpf/issues/8347. The next request gets the real element.
+        // A program without UIA support has nothing but the stand-in, and returns it at once.
+        let ask = |hwnd: HWND| {
+            let start = Instant::now();
+            let mut stand_ins = 0;
+            loop {
+                let window = auto
+                    .element_from_handle(hwnd.into())
+                    .and_then(|e| e.get_control_type().map(|t| (e, t)))
+                    .map_err(|e| e.to_string())?;
+                let is_stand_in = window
+                    .0
+                    .get_property_value(UIProperty::ProviderDescription)
+                    .is_ok_and(|d| d.to_string().contains("MSAA Proxy"));
+                stand_ins += is_stand_in as u32;
+                if !is_stand_in || stand_ins == NO_UIA_STAND_INS {
+                    return Ok(window);
+                }
+                if start.elapsed() >= ANSWER_TIMEOUT {
+                    return Err(format!("no answer in {ANSWER_TIMEOUT:?}"));
+                }
+            }
+        };
+        let mut unreadable: Option<String> = None;
         let windows: Vec<_> = all
             .into_iter()
             .filter(|&hwnd| on_desktop(hwnd))
@@ -135,17 +167,16 @@ impl Desktop {
                 }
             })
             .filter_map(|hwnd| {
-                let window = auto
-                    .element_from_handle(hwnd.into())
-                    .and_then(|e| e.get_control_type().map(|t| (e, t)));
+                let window = ask(hwnd);
+                // Closed meanwhile: UIA gives an error or an empty element, but there is no window.
+                if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                    return None;
+                }
                 match window {
                     Ok((e, ControlType::Window | ControlType::Pane)) => Some(UIElement::new(e)),
                     Ok(_) => None,
                     Err(e) => {
-                        // A window closed meanwhile is not an error.
-                        if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-                            unreadable = Some(e);
-                        }
+                        unreadable = Some(e);
                         None
                     }
                 }
